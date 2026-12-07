@@ -584,18 +584,16 @@ def process_subject(subject_path, template_path):
         "rs-fMRI_niiData",
     )
 
-    epi_pattern = os.path.join(
-        func_folder,
+    # Prefer nuisance-regressed data, retaining the native EPI fallbacks.
+    for pattern in (
+        "*nuisance-regressed_bold.nii.gz",
         "*_task-rest_bold_EPI_mcf_st_f.nii.gz",
-    )
-    epi_files = sorted(glob.glob(epi_pattern))
-
-    if not epi_files:
-        epi_pattern = os.path.join(
-            func_folder,
-            "*_task-rest_bold_EPI_mcf_f.nii.gz",
-        )
+        "*_task-rest_bold_EPI_mcf_f.nii.gz",
+    ):
+        epi_pattern = os.path.join(func_folder, pattern)
         epi_files = sorted(glob.glob(epi_pattern))
+        if epi_files:
+            break
 
     if not epi_files:
         print(
