@@ -4,10 +4,10 @@ This standalone helper processes native-space AIDAmri Multiverse scans, one subj
 
 ## Method
 
-1. Use the native motion-corrected EPI after the first five volumes have been removed. Prefer the slice-time-corrected input and reuse the exporter's cached BET-masked copy when available. Check that the BET mask and the subject's warped SIGMA atlas match the EPI grid.
+1. Prefer the native 4D `func/regr/*_SFRGR.nii.gz` produced by legacy AIDAmri processing. That file is already temporally filtered. If it is missing, use the native motion-corrected EPI after the first five volumes have been removed. Prefer the slice-time-corrected input and reuse its cached BET-masked copy when available. Check that the BET mask and warped SIGMA atlas match the selected EPI grid.
 2. Load the three in-plane MCFLIRT estimates for each native slice (rotation around the slice normal and two in-plane translations). Drop the same first five rows and align the traces to the processed EPI by volume index. Kalthoff et al. showed that these motion estimates can capture some respiration-related apparent motion in rat EPI. Their original correction also used recorded physiology. [Kalthoff et al., 2011][kalthoff] · [MCFLIRT][mcflirt]
-3. Form a nuisance mask from the warped SIGMA corpus callosum, other selected white-matter parcels, and ventricular parcels, intersected with the EPI brain mask. Detrend and zero-phase Butterworth band-pass the tissue time series at **0.01–0.20 Hz**, standardize each voxel, and take three principal components from the pooled tissue time series. Detrend and filter the BOLD and motion traces with the same passband. [CompCor][compcor] · [SIGMA][sigma] · [Matched temporal filtering][filtering]
-4. For each slice, regress its standardized motion traces and the three scan-wide tissue components out of the filtered voxel series. Add back each voxel's input temporal mean. The default is ordinary least squares. `--ridge 300` reproduces the exploratory penalty on standardized coefficients and is available for comparison in a separate output directory.
+3. Form a nuisance mask from the warped SIGMA corpus callosum, other selected white-matter parcels, and ventricular parcels, intersected with the EPI brain mask. With `_SFRGR` input, center the already-filtered BOLD and tissue traces without detrending or filtering them again. Detrend the separately loaded motion traces and apply a **0.01–0.20 Hz** zero-phase Butterworth band-pass, using the nominal passband from legacy `regress.py`. With fallback EPI input, also detrend and apply this band-pass to the BOLD and tissue traces. Standardize the tissue voxels and take two principal components by default from the pooled tissue time series. [CompCor][compcor] · [SIGMA][sigma] · [Matched temporal filtering][filtering]
+4. For each slice, fit the standardized motion traces and the scan-wide tissue components to the filtered voxel series using ordinary least squares. Subtract 50% of their joint fitted contribution by default and add back each voxel's input temporal mean. Use `--subtraction-fraction` to change the fraction. `--ridge 300` reproduces the exploratory penalty on standardized coefficients and is available for comparison in a separate output directory.
 
 This is a combination of published motion and tissue nuisance modeling with AIDAmri-specific inputs. The tissue components and motion traces are proxies for nuisance variation. The helper requires neither synchronized physiological traces nor a trained model. It writes native-space images without additional spatial smoothing. Standardized SIGMA-space resampling and scoring with the consortium's seed definitions remain subsequent steps. [AIDAmri processing][aida] · [Multiverse benchmark][benchmark]
 
@@ -19,12 +19,18 @@ From the repository root, with Python 3.10 or newer and NumPy, SciPy, and NiBabe
 multiverse_root=/Volumes/Projects/Data_Cooperations/Multiverse
 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 python3 \
   bin/helper_tools/regression_auto/Run_multiverse_regression.py \
-  "$multiverse_root/proc_data_good" "$multiverse_root/proc_data_good_regression"
+  "$multiverse_root/proc_data_good" "$multiverse_root/proc_data_good_regression_sfrgr"
 ```
 
-Add `--subject sub-300100` to run a single subject. Each completed `sub-*/ses-*/func` output contains the corrected NIfTI, `nuisance_regressors.tsv`, and `regression_qc.json`. The TSV contains the three tissue components and the filtered motion traces for all slices before regression-time standardization. The input directory is read-only during processing. A rerun skips complete outputs with matching model settings and reports failed sessions.
+Add `--subject sub-300100` to run a single subject or `--require-sfrgr` to restrict the run to native SFRGR inputs. Each completed `sub-*/ses-*/func` output contains the corrected NIfTI, `nuisance_regressors.tsv`, and `regression_qc.json`. The TSV contains the fitted model's tissue components and the filtered motion traces for all slices before regression-time standardization. The input directory is read-only during processing. A rerun skips complete outputs with matching model settings and reports failed sessions.
 
-## Before and after regression
+## SFRGR pilot
+
+The two-component, 50% setting met both pilot targets in seven of ten fixed scans. The targets were at most 20% bilateral S1 loss and at least 40% left S1–right ACA reduction with a nonnegative post-regression Pearson r. This pilot used native warped SIGMA parcels and excluded 30 seconds at each end. The helper's internal QC uses that same time window. Step 3.3 matrices use the original parental or split parental ROI masks and all frames from the native SFRGR grid.
+
+## Historical before-and-after results
+
+The figures and expected QC bundled below were generated with three components and full subtraction using the 0.01–0.20 Hz helper applied to trimmed native EPI, which is the fallback input in the current helper.
 
 The 193 paired measurements below use native-space atlas parcels 521 and 522 for left and right barrel-field S1 and 502 for right cingulate (ACA). Values are Pearson correlations of parcel-mean time courses. Before and after use the same band-pass and omit 30 seconds at each edge for scoring.
 
@@ -58,10 +64,10 @@ for archive in bin/helper_tools/regression_auto/examples/*.zip; do
 done
 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 python3 \
   bin/helper_tools/regression_auto/Run_multiverse_regression.py \
-  "$work_dir/input" "$work_dir/output"
+  "$work_dir/input" "$work_dir/output" --components 3 --subtraction-fraction 1
 ```
 
-Compare each output `regression_qc.json` with the corresponding input subject's `expected_qc.json`. The correlation values should agree to the precision shown in the table. Component signs may differ across numerical libraries while producing the same fitted nuisance contribution.
+The ZIPs contain trimmed native EPI, so the helper uses its 0.01–0.20 Hz fallback. Verify that each output `regression_qc.json` records `"bold_temporal_filter": "helper_bandpass"` and the fallback passband, then compare the reported correlations with the corresponding bundled `expected_qc.json`.
 
 ## References
 

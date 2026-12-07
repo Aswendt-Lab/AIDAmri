@@ -17,8 +17,10 @@ WHITE_MATTER_LABELS = (781, 782, 891, 892, 941, 942, 1101, 1102)
 VENTRICULAR_LABELS = (1171, 1172)
 SEED_LABELS = {"S1_L": 521, "S1_R": 522, "ACA_R": 502}
 MOTION_COLUMNS = (2, 3, 4)  # MCFLIRT Rz, Tx, Ty
-PASSBAND_HZ = (0.01, 0.20)
+PASSBAND_HZ = (0.01, 0.20)  # Also the nominal passband of the branch's regress.py.
 DISCARDED_VOLUMES = 5
+DEFAULT_COMPONENTS = 2
+DEFAULT_SUBTRACTION_FRACTION = 0.50
 
 
 def data_files(directory, pattern):
@@ -49,17 +51,22 @@ def spatial_data(path, reference):
 
 def get_inputs(func):
     native = func / "rs-fMRI_niiData"
-    # Prefer the slice-time-corrected, trimmed native input used by the exporter.
-    pattern = "*_EPI_mcf_st_f.nii.gz"
-    if not data_files(native, pattern):
-        pattern = "*_EPI_mcf_f.nii.gz"
-    path = one_file(native, pattern)
+    legacy = func / "regr"
+    if data_files(legacy, "*_SFRGR.nii.gz"):
+        path = one_file(legacy, "*_SFRGR.nii.gz")
+    else:
+        # Prefer the slice-time-corrected, trimmed native input used by the exporter.
+        pattern = "*_EPI_mcf_st_f.nii.gz"
+        if not data_files(native, pattern):
+            pattern = "*_EPI_mcf_f.nii.gz"
+        path = one_file(native, pattern)
+        masked = native / "Multiverse_Output" / f"{path.name.removesuffix('.nii.gz')}_BET.nii.gz"
+        if masked.is_file():
+            path = masked
     stem = path.name.removesuffix(".nii.gz")
     raw_stem = stem.split("_mcf", 1)[0]
-    # Reuse the exporter's masked copy when it exists, reducing volume reads.
-    masked = native / "Multiverse_Output" / f"{stem}_BET.nii.gz"
     return (
-        masked if masked.is_file() else path,
+        path,
         one_file(func, f"{raw_stem}*Bet_mask.nii.gz"),
         one_file(func, f"{raw_stem}*Bet_Anno.nii.gz"),
         func / "rs-fMRI_mcf" / f"{raw_stem}_mcf.mat",
@@ -87,6 +94,12 @@ def repetition_time(image, sidecar):
     if not np.allclose(intervals, intervals[0], atol=1e-4, rtol=1e-4):
         raise ValueError(f"Nonuniform volume timing in {sidecar}")
     return float(intervals[0])
+
+
+def bold_filter_mode(source):
+    if source.name.endswith("_SFRGR.nii.gz"):
+        return "upstream_sfrgr"
+    return "helper_bandpass"
 
 
 def read_motion(directory, n_slices, n_volumes):
@@ -134,14 +147,15 @@ def subtract_nuisance(data, regressors, ridge):
 
 def pair_correlations(series):
     results = {}
-    for a, b in (("S1_L", "S1_R"), ("S1_R", "ACA_R")):
+    for a, b in (("S1_L", "S1_R"), ("S1_L", "ACA_R"), ("S1_R", "ACA_R")):
         if a in series and b in series and min(series[a].std(), series[b].std()) > 0:
             results[f"{a}__{b}"] = float(np.corrcoef(series[a], series[b])[0, 1])
     return results
 
 
-def run_scan(func, output, n_components, ridge):
+def run_scan(func, output, n_components, ridge, subtraction_fraction=DEFAULT_SUBTRACTION_FRACTION):
     source, mask_file, atlas_file, motion_dir, sidecar = get_inputs(func)
+    filter_mode = bold_filter_mode(source)
     image = nib.load(source)
     if len(image.shape) != 4:
         raise ValueError(f"Expected a 4D native EPI: {source}")
@@ -157,6 +171,11 @@ def run_scan(func, output, n_components, ridge):
         result = sosfiltfilt(filter_sos, detrend(values, axis=0), axis=0)
         return result - result.mean(axis=0)
 
+    def prepare_bold(values):
+        if filter_mode == "upstream_sfrgr":
+            return values - values.mean(axis=0)
+        return bandpass(values)
+
     mask = spatial_data(mask_file, image) > 0
     labels = spatial_data(atlas_file, image)
     data = image.get_fdata(dtype=np.float32, caching="unchanged")
@@ -167,7 +186,7 @@ def run_scan(func, output, n_components, ridge):
     csf = mask & np.isin(labels, VENTRICULAR_LABELS)
     if not np.any(wm) or not np.any(csf):
         raise ValueError(f"Atlas and EPI coverage leave an empty WM or CSF mask: {source}")
-    compcor = components(bandpass(data[wm | csf].T), n_components)
+    compcor = components(prepare_bold(data[wm | csf].T), n_components)
     motion = [
         bandpass(trace) for trace in read_motion(motion_dir, image.shape[2], image.shape[3])
     ]
@@ -183,8 +202,9 @@ def run_scan(func, output, n_components, ridge):
         if not np.any(active):
             continue
         original = data[:, :, index][active].T
-        filtered = bandpass(original)
-        residual = subtract_nuisance(filtered, np.column_stack([trace, compcor]), ridge)
+        filtered = prepare_bold(original)
+        full_residual = subtract_nuisance(filtered, np.column_stack([trace, compcor]), ridge)
+        residual = filtered - subtraction_fraction * (filtered - full_residual)
         corrected[:, :, index][active] = (residual + original.mean(axis=0)).T
 
         power = np.square(filtered).sum(axis=0)
@@ -213,8 +233,11 @@ def run_scan(func, output, n_components, ridge):
         "tr_seconds": tr,
         "volumes": image.shape[3],
         "passband_hz": PASSBAND_HZ,
+        "bold_temporal_filter": filter_mode,
+        "motion_passband_hz": PASSBAND_HZ,
         "aCompCor_components": n_components,
         "ridge_penalty": ridge,
+        "subtraction_fraction": subtraction_fraction,
         "brain_voxels": int(mask.sum()),
         "white_matter_voxels": int(wm.sum()),
         "csf_voxels": int(csf.sum()),
@@ -249,7 +272,11 @@ def main():
     parser.add_argument("input_root", type=Path, help="Processed dataset containing sub-*/ses-*/func")
     parser.add_argument("output_root", type=Path, help="Separate directory for corrected results")
     parser.add_argument("--subject", action="append", help="Process a subject ID, e.g. sub-300100; repeatable")
-    parser.add_argument("--components", type=int, default=3, help="Number of WM/CSF PCs (default: 3)")
+    parser.add_argument("--components", type=int, default=DEFAULT_COMPONENTS,
+                        help="Number of WM/CSF PCs (default: %(default)s)")
+    parser.add_argument("--subtraction-fraction", type=float, default=DEFAULT_SUBTRACTION_FRACTION,
+                        help="Fraction of the fitted nuisance signal to subtract, from 0 to 1 (default: %(default)s)")
+    parser.add_argument("--require-sfrgr", action="store_true", help="Require native _SFRGR input for each session")
     parser.add_argument("--ridge", type=float, default=0.0,
                         help="Penalty on standardized nuisance coefficients (default: 0, ordinary least squares)")
     args = parser.parse_args()
@@ -258,6 +285,8 @@ def main():
         parser.error("Output must be outside the input dataset")
     if args.components < 1 or not np.isfinite(args.ridge) or args.ridge < 0:
         parser.error("Components must be positive and ridge must be finite and nonnegative")
+    if not 0 <= args.subtraction_fraction <= 1:
+        parser.error("Subtraction fraction must be between 0 and 1")
     selected = set(args.subject or [])
     scans = [p for p in sorted(source.glob("sub-*/ses-*/func"))
              if not selected or p.parent.parent.name in selected]
@@ -269,12 +298,22 @@ def main():
     for func in scans:
         relative = func.relative_to(source)
         output = destination / relative
+        if args.require_sfrgr and not data_files(func / "regr", "*_SFRGR.nii.gz"):
+            failed += 1
+            print(f"FAILED {relative}: no native _SFRGR input", flush=True)
+            continue
         if output.exists():
             # Existing scientific results are never overwritten or silently reused
             # when the requested model differs.
             try:
                 qc = json.loads((output / "regression_qc.json").read_text())
+                current_source, *_ = get_inputs(func)
+                filter_mode = bold_filter_mode(current_source)
                 if ((qc["aCompCor_components"], qc["ridge_penalty"]) != (args.components, args.ridge)
+                        or qc.get("source") != str(current_source)
+                        or qc.get("bold_temporal_filter") != filter_mode
+                        or qc.get("motion_passband_hz") != list(PASSBAND_HZ)
+                        or qc.get("subtraction_fraction") != args.subtraction_fraction
                         or len(data_files(output, "*_nuisance-regressed_bold.nii.gz")) != 1
                         or not (output / "nuisance_regressors.tsv").is_file()):
                     raise ValueError("existing output is incomplete or uses different settings")
@@ -286,7 +325,7 @@ def main():
             print(f"SKIPPED {relative}: complete output already exists", flush=True)
             continue
         try:
-            run_scan(func, output, args.components, args.ridge)
+            run_scan(func, output, args.components, args.ridge, args.subtraction_fraction)
         except (OSError, ValueError, np.linalg.LinAlgError, nib.filebasedimages.ImageFileError) as error:
             failed += 1
             print(f"FAILED {relative}: {error}", flush=True)
