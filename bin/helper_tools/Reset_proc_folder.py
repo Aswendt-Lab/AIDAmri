@@ -535,6 +535,12 @@ def print_reset_plan(plans, mode, phase):
             print(f"  Remove directory if empty: {path}")
         for path in plan.get("metadata_files", []):
             print(f"  Delete reset metadata: {path}")
+        if plan["missing_files"] or plan["missing_directories"]:
+            print(
+                "  Clean manifest entries for already absent artifacts: "
+                f"{len(plan['missing_files'])} files, "
+                f"{len(plan['missing_directories'])} directories."
+            )
         if (
             not plan["restore_files"]
             and not plan["files"]
@@ -1063,6 +1069,8 @@ def main(argv=None):
             plan.get("restore_files")
             or plan["files"]
             or plan["directories"]
+            or plan["missing_files"]
+            or plan["missing_directories"]
             or plan.get("metadata_files")
             or (
                 plan.get("delete_unmanaged")
