@@ -1,12 +1,14 @@
 # Automatic nuisance regression for rat rs-fMRI
 
-This standalone helper processes native-space AIDAmri Multiverse scans, one subject session at a time. It is staged here for evaluation before possible integration into AIDAmri 2.3. The current pipeline does not invoke it.
+This standalone helper processes native-space AIDAmri Multiverse scans, one subject session at a time.
+
+> **Integration status.** This helper is not yet fully integrated into AIDAmri. Start it manually after step 3.3 (`process_fMRI.py`) has completed. For downstream analysis, use the nuisance-corrected BOLD image in place of the step 3.3 `_SFRGR` image and regenerate ROI time series and correlation matrices from the corrected image with the original step 3.3 masks. These corrected derivatives supersede the corresponding step 3.3 outputs. The standalone command writes the corrected NIfTI, nuisance regressors, and QC to a separate destination. Recomputing the ROI products is a separate step, and the original files remain available as the baseline.
 
 ## Method
 
 1. Prefer the native 4D `func/regr/*_SFRGR.nii.gz` produced by legacy AIDAmri processing. That file is already temporally filtered. If it is missing, use the native motion-corrected EPI after the first five volumes have been removed. Prefer the slice-time-corrected input and reuse its cached BET-masked copy when available. Check that the BET mask and warped SIGMA atlas match the selected EPI grid.
 2. Load the three in-plane MCFLIRT estimates for each native slice (rotation around the slice normal and two in-plane translations). Drop the same first five rows and align the traces to the processed EPI by volume index. Kalthoff et al. showed that these motion estimates can capture some respiration-related apparent motion in rat EPI. Their original correction also used recorded physiology. [Kalthoff et al., 2011][kalthoff] · [MCFLIRT][mcflirt]
-3. Form a nuisance mask from the warped SIGMA corpus callosum, other selected white-matter parcels, and ventricular parcels, intersected with the EPI brain mask. With `_SFRGR` input, center the already-filtered BOLD and tissue traces without detrending or filtering them again. Detrend the separately loaded motion traces and apply a **0.01–0.20 Hz** zero-phase Butterworth band-pass, using the nominal passband from legacy `regress.py`. With fallback EPI input, also detrend and apply this band-pass to the BOLD and tissue traces. Standardize the tissue voxels and take two principal components by default from the pooled tissue time series. [CompCor][compcor] · [SIGMA][sigma] · [Matched temporal filtering][filtering]
+3. Form a nuisance mask from the warped SIGMA corpus callosum, other selected white-matter parcels, and ventricular parcels, intersected with the EPI brain mask. With `_SFRGR` input, center the already-filtered BOLD and take tissue traces from the matching native `*_RGRthres.nii.gz` image before spatial smoothing. Apply the same FSL temporal filter used by legacy `regress.py` to those traces. The default SFRGR workflow requires that tissue input. Use `--tissue-source sfrgr` to reproduce the earlier approach, which centers tissue traces from the filtered SFRGR image. Detrend the separately loaded motion traces and apply a **0.01–0.20 Hz** zero-phase Butterworth band-pass, using the nominal passband from legacy `regress.py`. With fallback EPI input, also detrend and apply this band-pass to the BOLD and tissue traces. Standardize the tissue voxels and take two principal components by default from the pooled tissue time series. [CompCor][compcor] · [SIGMA][sigma] · [Matched temporal filtering][filtering]
 4. For each slice, fit the standardized motion traces and the scan-wide tissue components to the filtered voxel series using ordinary least squares. Subtract 50% of their joint fitted contribution by default and add back each voxel's input temporal mean. Use `--subtraction-fraction` to change the fraction. `--ridge 300` reproduces the exploratory penalty on standardized coefficients and is available for comparison in a separate output directory.
 
 This is a combination of published motion and tissue nuisance modeling with AIDAmri-specific inputs. The tissue components and motion traces are proxies for nuisance variation. The helper requires neither synchronized physiological traces nor a trained model. It writes native-space images without additional spatial smoothing. Standardized SIGMA-space resampling and scoring with the consortium's seed definitions remain subsequent steps. [AIDAmri processing][aida] · [Multiverse benchmark][benchmark]
@@ -19,14 +21,18 @@ From the repository root, with Python 3.10 or newer and NumPy, SciPy, and NiBabe
 multiverse_root=/Volumes/Projects/Data_Cooperations/Multiverse
 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 python3 \
   bin/helper_tools/regression_auto/Run_multiverse_regression.py \
-  "$multiverse_root/proc_data_good" "$multiverse_root/proc_data_good_regression_sfrgr"
+  "$multiverse_root/proc_data_good" "$multiverse_root/proc_data_good_regression/SFRGR_RGRthres" --require-sfrgr
 ```
 
 Add `--subject sub-300100` to run a single subject or `--require-sfrgr` to restrict the run to native SFRGR inputs. Each completed `sub-*/ses-*/func` output contains the corrected NIfTI, `nuisance_regressors.tsv`, and `regression_qc.json`. The TSV contains the fitted model's tissue components and the filtered motion traces for all slices before regression-time standardization. The input directory is read-only during processing. A rerun skips complete outputs with matching model settings and reports failed sessions.
 
 ## SFRGR pilot
 
-The two-component, 50% setting met both pilot targets in seven of ten fixed scans. The targets were at most 20% bilateral S1 loss and at least 40% left S1–right ACA reduction with a nonnegative post-regression Pearson r. This pilot used native warped SIGMA parcels and excluded 30 seconds at each end. The helper's internal QC uses that same time window. Step 3.3 matrices use the original parental or split parental ROI masks and all frames from the native SFRGR grid.
+In the ten-scan all-frame step 3.3 pilot, pre-smoothing tissue traces reduced median bilateral S1 loss from 9.7% to 3.0%. Median left S1–right ACA reduction was 16.3%, compared with 51.5% using SFRGR tissue traces. The two settings met both targets in 4/10 and 7/10 scans, respectively. Neither produced a negative ACA correlation in that sample. The matched filter reproduced archived filtered values exactly at 64 tissue voxels per scan.
+
+In the 193-scan all-frame comparison, pre-smoothing tissue traces reduced median bilateral S1 loss from 12.5% to 6.8%. Median left S1–right ACA reduction fell from 41.6% to 30.4%, and the number of scans crossing into negative ACA correlation fell from 11 to 3. Both targets were met in 46 of 193 scans with the pre-smoothing inputs and 66 of 193 scans with the earlier SFRGR tissue inputs.
+
+The pilot targets were at most 20% bilateral S1 loss and at least 40% left S1–right ACA reduction with a nonnegative post-regression Pearson r. The helper's internal QC excludes 30 seconds at each end. Step 3.3 matrices use the original parental or split parental ROI masks and all frames from the native SFRGR grid.
 
 ## Historical before-and-after results
 
