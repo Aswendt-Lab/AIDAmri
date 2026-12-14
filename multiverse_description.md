@@ -43,42 +43,47 @@ into fMRI space.
 #### 3.2 Motion correction, regression and filtering
 
 The four-dimensional EPI underwent slice-wise motion correction with FSL
-MCFLIRT. Differences in acquisition time between slices were corrected with
-FSL SliceTimer using the slice-timing information from the BIDS metadata. The
-first five volumes of each EPI time series were then removed before all
-subsequent processing steps. Consequently, the final preprocessed 4D EPI in
-SIGMA space contains five fewer time points than the original acquisition.
+MCFLIRT, optionally followed by FSL SliceTimer using BIDS slice timings. The
+first five volumes were removed before regression and filtering.
 
-Finally, temporal band-pass filtering between 0.01 and 0.2 Hz was applied to
-reduce slow signal drifts and high-frequency fluctuations while retaining the
-frequency range of interest for resting-state functional connectivity.
+SFRGR processing comprised slice-wise physiological, motion and drift regression
+when physiological regressor tables were available, brain masking, 2D SUSAN
+smoothing, intensity scaling and temporal filtering with a nominal passband of
+0.01–0.2 Hz. The temporal mean was added back after filtering.
+
+Additional nuisance regression jointly fitted slice-specific motion traces
+(Rz, Tx, Ty) and, by default, two CompCor components from combined white-matter
+and ventricular time series extracted from the pre-smoothing `*_RGRthres.nii.gz`
+image and filtered to match the SFRGR temporal filter. Components can alternatively
+be derived from SFRGR. By default, 50% of the fitted nuisance contribution
+was subtracted while preserving each voxel's temporal mean; both the component
+count and subtraction fraction are configurable. SFRGR input was not band-pass
+filtered again in this step.
 
 ### 4. Multiverse-specific output
 
 To transform the EPI data into SIGMA space, the complete
 `*Matrixcomp_rsfMRI.nii.gz` transformation was inverted with NiftyReg
-`reg_transform -invNrr`. Before resampling, the motion-corrected 4D EPI was
-masked in native fMRI space with the BET mask of the registration reference.
-The masked 4D EPI was provisionally resampled into the SIGMA template grid and
-temporally averaged. A residual rigid alignment between this 3D mean and the
-SIGMA template was estimated with `reg_aladin -rigOnly`. This affine correction
-was composed with the original inverse transformation. The resulting corrected
-transformation was then applied directly to the native masked 4D EPI with cubic
-interpolation, avoiding two resampling operations in the final data path. A
-final temporal-mean image was calculated from the corrected registered data.
+`reg_transform -invNrr`. Registration was estimated from `*_EPI_mcf_st_f.nii.gz`,
+falling back to `*_EPI_mcf_f.nii.gz` without slice-timing correction when needed.
+This pre-SFRGR time series was masked with the existing fMRI BET mask,
+provisionally resampled into SIGMA space and temporally averaged. Its mean was
+rigidly aligned to the SIGMA template with `reg_aladin -rigOnly`, and the
+correction was composed with the original inverse transformation.
+
+The combined transformation was applied directly to the already masked
+nuisance-regressed time series using cubic
+interpolation. This separates alignment estimation from denoising and uses one spatial
+interpolation in the final registration path. A final temporal mean was computed
+from the corrected exported time series.
 
 The corrected 4D EPI and its temporal-mean image in SIGMA space were then
 downsampled from 0.15 mm isotropic to 0.3 mm isotropic voxel resolution by
 averaging non-overlapping 2 × 2 × 2 voxel blocks.
 
-The exported EPI is motion and slice-time corrected and has
-the first five volumes removed. It is exported before physiological
-regression, SUSAN smoothing and temporal filtering to preserve the original EPI
-contrast.
-
 The main outputs are:
 
-1. motion-corrected 4D EPI in SIGMA space at 0.3 mm isotropic resolution;
+1. denoised 4D EPI in SIGMA space at 0.3 mm isotropic resolution;
 2. slice-wise MCFLIRT motion parameters;
 3. temporal-mean EPI in SIGMA space at 0.3 mm isotropic resolution; and
 4. regional time series and functional-connectivity matrices.
@@ -98,15 +103,19 @@ flowchart TD
     T2REG --> COMP["Combined SIGMA-to-fMRI transformation"]
     FMREG --> COMP
 
-    ORIENT --> EPI["EPI: motion and slice-time correction; remove first 5 volumes"]
+    ORIENT --> EPI["EPI: motion correction; optional slice timing; remove first 5 volumes"]
     EPI --> MASK["Apply fMRI BET mask"]
     MASK --> PROVISIONAL["Provisional SIGMA resampling + temporal mean"]
-    COMP --> PROVISIONAL
+    COMP --> INV["Invert combined transformation"]
+    INV --> PROVISIONAL
     PROVISIONAL --> RIGID["Residual rigid correction"]
-    RIGID --> CORRECTED["Compose and apply corrected transformation"]
-    COMP --> CORRECTED
-    MASK --> CORRECTED
-    CORRECTED --> OUTPUT["Corrected 4D EPI + final temporal mean in SIGMA space"]
+    RIGID --> CORRECTED["Compose corrected transformation"]
+    INV --> CORRECTED
+    EPI --> SFRGR["SFRGR: regression, masking, SUSAN, scaling, temporal filtering"]
+    SFRGR --> NUISANCE["Additional motion + CompCor regression"]
+    NUISANCE --> APPLY["Apply corrected transformation to denoised data"]
+    CORRECTED --> APPLY
+    APPLY --> OUTPUT["Corrected denoised 4D EPI + final temporal mean in SIGMA space"]
     OUTPUT --> DOWNSAMPLE["Downsample 0.15 to 0.3 mm isotropic: 2 × 2 × 2 block averaging"]
 ```
 
