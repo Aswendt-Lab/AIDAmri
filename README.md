@@ -71,8 +71,10 @@ git switch rat
 ## Multiverse rat nuisance regression
 
 The [standalone regression helper](bin/helper_tools/regression_auto/README.md)
-documents the method, before/after results, and three reproducible examples
-for evaluation before integrating it into AIDAmri 2.3.
+must be started separately after AIDAmri step 3.3. Its corrected BOLD image
+and any ROI time series and correlation matrices recomputed from it supersede
+the corresponding step 3.3 outputs for downstream analysis. The helper uses
+a separate output directory and preserves the original files.
 
 ## EXAMPLE FILES
 

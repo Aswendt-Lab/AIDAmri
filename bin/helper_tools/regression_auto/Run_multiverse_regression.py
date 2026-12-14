@@ -5,10 +5,12 @@ import argparse
 import json
 import re
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 
 import nibabel as nib
 import numpy as np
+from scipy import sparse
 from scipy.linalg import svd
 from scipy.signal import butter, detrend, sosfiltfilt
 
@@ -21,6 +23,7 @@ PASSBAND_HZ = (0.01, 0.20)  # Also the nominal passband of the branch's regress.
 DISCARDED_VOLUMES = 5
 DEFAULT_COMPONENTS = 2
 DEFAULT_SUBTRACTION_FRACTION = 0.50
+DEFAULT_TISSUE_SOURCE_MODE = "rgrthres"
 
 
 def data_files(directory, pattern):
@@ -35,17 +38,23 @@ def one_file(directory, pattern):
     return matches[0]
 
 
-def spatial_data(path, reference):
-    image = nib.load(path)
-    if image.shape != reference.shape[:3]:
+def validate_spatial_grid(image, reference, path):
+    if image.shape[:3] != reference.shape[:3]:
         raise ValueError(f"Spatial shape mismatch: {path}")
-    corners = np.array(np.meshgrid(*[(0, n - 1) for n in image.shape])).reshape(3, -1).T
+    corners = np.array(np.meshgrid(*[(0, n - 1) for n in image.shape[:3]])).reshape(3, -1).T
     displacement = np.linalg.norm(
         nib.affines.apply_affine(image.affine, corners)
         - nib.affines.apply_affine(reference.affine, corners), axis=1
     )
     if displacement.max() > 0.1 * min(reference.header.get_zooms()[:3]):
         raise ValueError(f"Spatial affine mismatch: {path}")
+
+
+def spatial_data(path, reference):
+    image = nib.load(path)
+    if len(image.shape) != 3:
+        raise ValueError(f"Expected a 3D spatial image: {path}")
+    validate_spatial_grid(image, reference, path)
     return np.asanyarray(image.dataobj)
 
 
@@ -102,6 +111,53 @@ def bold_filter_mode(source):
     return "helper_bandpass"
 
 
+def tissue_input(source, mode):
+    if mode == "rgrthres" and bold_filter_mode(source) == "upstream_sfrgr":
+        stem = source.name.removesuffix("_SFRGR.nii.gz")
+        tissue = source.with_name(f"{stem}_RGRthres.nii.gz")
+        if not tissue.is_file():
+            raise FileNotFoundError(f"Missing pre-smoothing tissue input: {tissue}")
+        return tissue
+    return source
+
+
+@lru_cache(maxsize=8)
+def fsl_bandpass_operators(frames, highpass_sigma, lowpass_sigma):
+    """Construct the weighted local fit and Gaussian smoother used by FSL -bptf."""
+    high_radius = int(3 * highpass_sigma)
+    low_radius = int(20 * lowpass_sigma) + 2
+    high_rows, high_cols, high_coefficients = [], [], []
+    low_rows, low_cols, low_coefficients = [], [], []
+    for frame in range(frames):
+        high_neighbors = np.arange(max(0, frame - high_radius), min(frames, frame + high_radius + 1))
+        offset = (high_neighbors - frame).astype(np.float64)
+        weight = np.exp(-0.5 * (offset / highpass_sigma) ** 2)
+        linear = weight @ offset
+        quadratic = weight @ (offset ** 2)
+        # Evaluate the Gaussian-weighted linear fit at the center frame.
+        intercept = weight * (quadratic - linear * offset) / (quadratic * weight.sum() - linear ** 2)
+        high_rows.extend([frame] * len(high_neighbors))
+        high_cols.extend(high_neighbors)
+        high_coefficients.extend(intercept)
+
+        low_neighbors = np.arange(max(0, frame - low_radius), min(frames, frame + low_radius + 1))
+        weight = np.exp(-0.5 * ((low_neighbors - frame) / lowpass_sigma) ** 2)
+        low_rows.extend([frame] * len(low_neighbors))
+        low_cols.extend(low_neighbors)
+        low_coefficients.extend(weight / weight.sum())
+    shape = (frames, frames)
+    return (sparse.csr_matrix((high_coefficients, (high_rows, high_cols)), shape=shape),
+            sparse.csr_matrix((low_coefficients, (low_rows, low_cols)), shape=shape))
+
+
+def fsl_bandpass(series, highpass_sigma, lowpass_sigma):
+    highpass, lowpass = fsl_bandpass_operators(len(series), highpass_sigma, lowpass_sigma)
+    series = np.asarray(series, dtype=np.float64)
+    residual = series - highpass @ series
+    residual -= residual.mean(axis=0)
+    return (lowpass @ residual).astype(np.float32)
+
+
 def read_motion(directory, n_slices, n_volumes):
     by_slice = {}
     for path in data_files(directory, "*.par"):
@@ -153,8 +209,10 @@ def pair_correlations(series):
     return results
 
 
-def run_scan(func, output, n_components, ridge, subtraction_fraction=DEFAULT_SUBTRACTION_FRACTION):
+def run_scan(func, output, n_components, ridge, subtraction_fraction=DEFAULT_SUBTRACTION_FRACTION,
+             tissue_source_mode=DEFAULT_TISSUE_SOURCE_MODE):
     source, mask_file, atlas_file, motion_dir, sidecar = get_inputs(func)
+    tissue_file = tissue_input(source, tissue_source_mode)
     filter_mode = bold_filter_mode(source)
     image = nib.load(source)
     if len(image.shape) != 4:
@@ -186,7 +244,25 @@ def run_scan(func, output, n_components, ridge, subtraction_fraction=DEFAULT_SUB
     csf = mask & np.isin(labels, VENTRICULAR_LABELS)
     if not np.any(wm) or not np.any(csf):
         raise ValueError(f"Atlas and EPI coverage leave an empty WM or CSF mask: {source}")
-    compcor = components(prepare_bold(data[wm | csf].T), n_components)
+    tissue_mask = wm | csf
+    tissue_filter = filter_mode
+    tissue_filter_sigmas = None
+    if tissue_file == source:
+        tissue_series = prepare_bold(data[tissue_mask].T)
+    else:
+        tissue_image = nib.load(tissue_file)
+        validate_spatial_grid(tissue_image, image, tissue_file)
+        if tissue_image.shape != image.shape or not np.isclose(repetition_time(tissue_image, sidecar), tr):
+            raise ValueError(f"Tissue and BOLD frame count or TR mismatch: {tissue_file}")
+        tissue_series = tissue_image.get_fdata(dtype=np.float32, caching="unchanged")[tissue_mask].T
+        if not np.isfinite(tissue_series).all():
+            raise ValueError(f"Non-finite values in the tissue mask: {tissue_file}")
+        # Legacy regress.py passes the sigmas to fslmaths with six decimal places.
+        tissue_filter_sigmas = [round(1 / (2 * cutoff * tr), 6) for cutoff in PASSBAND_HZ]
+        tissue_series = fsl_bandpass(tissue_series, *tissue_filter_sigmas)
+        tissue_series -= tissue_series.mean(axis=0)
+        tissue_filter = "matched_fsl_bandpass"
+    compcor = components(tissue_series, n_components)
     motion = [
         bandpass(trace) for trace in read_motion(motion_dir, image.shape[2], image.shape[3])
     ]
@@ -229,6 +305,9 @@ def run_scan(func, output, n_components, ridge, subtraction_fraction=DEFAULT_SUB
         "source": str(source),
         "brain_mask": str(mask_file),
         "tissue_atlas": str(atlas_file),
+        "tissue_source": str(tissue_file),
+        "tissue_temporal_filter": tissue_filter,
+        "tissue_filter_sigmas_volumes": tissue_filter_sigmas,
         "motion_directory": str(motion_dir),
         "tr_seconds": tr,
         "volumes": image.shape[3],
@@ -277,6 +356,8 @@ def main():
     parser.add_argument("--subtraction-fraction", type=float, default=DEFAULT_SUBTRACTION_FRACTION,
                         help="Fraction of the fitted nuisance signal to subtract, from 0 to 1 (default: %(default)s)")
     parser.add_argument("--require-sfrgr", action="store_true", help="Require native _SFRGR input for each session")
+    parser.add_argument("--tissue-source", choices=("rgrthres", "sfrgr"), default=DEFAULT_TISSUE_SOURCE_MODE,
+                        help="Tissue input when _SFRGR is available (default: %(default)s)")
     parser.add_argument("--ridge", type=float, default=0.0,
                         help="Penalty on standardized nuisance coefficients (default: 0, ordinary least squares)")
     args = parser.parse_args()
@@ -314,6 +395,7 @@ def main():
                         or qc.get("bold_temporal_filter") != filter_mode
                         or qc.get("motion_passband_hz") != list(PASSBAND_HZ)
                         or qc.get("subtraction_fraction") != args.subtraction_fraction
+                        or qc.get("tissue_source") != str(tissue_input(current_source, args.tissue_source))
                         or len(data_files(output, "*_nuisance-regressed_bold.nii.gz")) != 1
                         or not (output / "nuisance_regressors.tsv").is_file()):
                     raise ValueError("existing output is incomplete or uses different settings")
@@ -325,7 +407,7 @@ def main():
             print(f"SKIPPED {relative}: complete output already exists", flush=True)
             continue
         try:
-            run_scan(func, output, args.components, args.ridge, args.subtraction_fraction)
+            run_scan(func, output, args.components, args.ridge, args.subtraction_fraction, args.tissue_source)
         except (OSError, ValueError, np.linalg.LinAlgError, nib.filebasedimages.ImageFileError) as error:
             failed += 1
             print(f"FAILED {relative}: {error}", flush=True)
