@@ -609,7 +609,10 @@ def process_subject(subject_path, template_path):
             f"No fMRI input files found in {input_folder} using patterns:\n"
             + "\n".join(input_patterns)
         )
-        return
+        return {
+            "status": "skipped",
+            "reason": "No export input (nuisance-regressed or SFRGR)",
+        }
 
     if len(epi_files) > 1:
         print(
@@ -619,10 +622,20 @@ def process_subject(subject_path, template_path):
 
     epi_file = epi_files[0]
     func_root = os.path.join(subject_path, "func")
+    registration_pattern = os.path.join(
+        func_root, "rs-fMRI_niiData", "*_EPI_mcf_st_f.nii.gz"
+    )
+    used_fallback = not glob.glob(registration_pattern)
+    if used_fallback:
+        registration_pattern = os.path.join(
+            func_root, "rs-fMRI_niiData", "*_EPI_mcf_f.nii.gz"
+        )
+        print(
+            "Warning: No EPI_mcf_st_f registration input found; "
+            "trying EPI_mcf_f instead."
+        )
     registration_input = find_single_file(
-        os.path.join(
-            func_root, "rs-fMRI_niiData", "*_EPI_mcf_st_f.nii.gz"
-        ),
+        registration_pattern,
         "pre-SFRGR EPI time series for rigid registration",
     )
     tracker = start_output_tracking(func_root, "func", "multiverse_output")
@@ -636,13 +649,14 @@ def process_subject(subject_path, template_path):
         )
 
         if not registered_files:
-            print(f"Registration failed for: {subject_path}")
-            return
+            raise RuntimeError("Registration returned no output files")
 
     finally:
         # Finalize per subject because one batch invocation processes several
         # independent func folders.
         tracker.finalize()
+
+    return {"status": "success", "used_fallback": used_fallback}
 
 
 def main_batch(root_folder, template_path):
@@ -664,25 +678,51 @@ def main_batch(root_folder, template_path):
             f"No subject session directories found under: "
             f"{root_folder}"
         )
-        return
 
     print(f"Found {len(subject_dirs)} subject session directories.")
+    successful = []
+    skipped = []
+    failed = []
+    fallback_subjects = []
 
     for subject_path in subject_dirs:
         print(f"\nProcessing subject: {subject_path}")
 
         try:
-            process_subject(
+            result = process_subject(
                 subject_path,
                 template_path,
             )
+            if result["status"] == "success":
+                successful.append(subject_path)
+                if result["used_fallback"]:
+                    fallback_subjects.append(subject_path)
+            else:
+                skipped.append((subject_path, result["reason"]))
         except subprocess.CalledProcessError as error:
+            command = " ".join(map(str, error.cmd)) if isinstance(error.cmd, (list, tuple)) else str(error.cmd)
+            failed.append((subject_path, f"Command failed (exit {error.returncode}): {command}"))
             print(
                 f"NiftyReg command failed for {subject_path} "
                 f"with exit code {error.returncode}."
             )
         except Exception as error:
+            failed.append((subject_path, str(error)))
             print(f"Error processing {subject_path}: {error}")
+
+    print("\nMultiverse output summary")
+    print(f"Total subjects: {len(subject_dirs)}")
+    print(f"Successful: {len(successful)}")
+    print(f"Skipped (no export input): {len(skipped)}")
+    print(f"Failed: {len(failed)}")
+    print(f"Successful using EPI_mcf_f fallback: {len(fallback_subjects)}")
+    for subject_path in fallback_subjects:
+        print(f"  {os.path.relpath(subject_path, root_folder)}")
+    for heading, entries in (("Skipped subjects", skipped), ("Failed subjects", failed)):
+        if entries:
+            print(f"{heading}:")
+            for subject_path, reason in entries:
+                print(f"  {os.path.relpath(subject_path, root_folder)}: {reason}")
 
 
 if __name__ == "__main__":
