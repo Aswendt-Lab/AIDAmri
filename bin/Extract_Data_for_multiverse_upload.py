@@ -17,11 +17,11 @@ OUTPUT_DIRECTORY_NAME = "Extracted_data_for_upload"
 # that the Report directory is never considered.
 FILE_PATTERNS = (
     (
-        "sub-*/ses-*/func/**/*"
+        "sub-*/ses-*/func/regr/Multiverse_Output/*"
         "_registered_on_SIGMA_template_corrected_resampled_0p3mm.nii.gz"
     ),
     (
-        "sub-*/ses-*/func/**/*"
+        "sub-*/ses-*/func/regr/Multiverse_Output/*"
         "_registered_on_SIGMA_template_temporal_mean_corrected_resampled_0p3mm.nii.gz"
     ),
 )

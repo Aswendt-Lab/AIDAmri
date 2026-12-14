@@ -31,9 +31,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SIGMA_ATLAS = (
     REPO_ROOT / "lib" / "sigma" / "SIGMA_InVivo_Anatomical_Brain_Atlas.nii.gz"
 )
+# Use the corrected mean on the original SIGMA grid, before 0.3 mm
+# downsampling, so its geometry matches the atlas used for the overlays.
+# The wildcard accepts both nuisance-regressed and SFRGR input stems.
 CORRECTED_MEAN_PATTERN = (
-    "sub-*/ses-*/func/rs-fMRI_niiData/Multiverse_Output/"
-    "*SIGMA_template_temporal_mean_corrected.nii.gz"
+    "sub-*/ses-*/func/regr/Multiverse_Output/"
+    "*_registered_on_SIGMA_template_temporal_mean_corrected.nii.gz"
 )
 
 

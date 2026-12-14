@@ -152,4 +152,5 @@ CMakeFiles/
 .codex
 .codex/
 /Publication_AIDAmri_based_on_mouse.pdf
-/tests/
+/tests/*
+!/tests/test_multiverse_specificity_report.py
