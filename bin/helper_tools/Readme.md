@@ -441,13 +441,37 @@ Behavior:
 
 ### `batch_multiverse_specificity_report.py`
 
-Creates an atlas-based S1 connectivity report from final corrected 4D outputs
-on the original SIGMA grid:
+By default, compares native SFRGR scans before and after nuisance regression.
 
 ```bash
 python bin/helper_tools/batch_multiverse_specificity_report.py -i /path/to/proc_data
-python bin/helper_tools/batch_multiverse_specificity_report.py -i /path/to/proc_data --atlas /path/to/SIGMA_InVivo_Anatomical_Brain_Atlas.nii.gz
+python bin/helper_tools/batch_multiverse_specificity_report.py -i /path/to/proc_data --mode sigma --atlas /path/to/SIGMA_InVivo_Anatomical_Brain_Atlas.nii.gz
 ```
+
+#### Native comparison (default)
+
+- Each `sub-*/ses-*/func` must contain one `*Bet_Anno.nii.gz` and one matching
+  pair in `regr/` ending in `_SFRGR.nii.gz` and `_SFRGR_nuisance-regressed_bold.nii.gz`.
+  The helper ignores AppleDouble files and the separate regression in `rs-fMRI_niiData/`.
+- Requires matching frame counts, TR, orientation and spatial shape. Maximum
+  corner displacement is 0.1 times the smallest reference voxel size. Uses
+  all frames, the same native labels (521, 522, 502) and the classification
+  below for both scans. No extra filtering, registration or QC selection.
+- Changes are after minus before. Primary outcomes are bilateral S1, left
+  S1–right ACA and their difference. Right S1–right ACA and the corresponding
+  contrast are secondary. Within each family, Holm correction applies to
+  paired t tests (Fisher z for r, raw contrasts). Repeat sessions are averaged
+  within animal. Mean raw changes use 12,000 paired animal bootstrap draws
+  for percentile 95% intervals. Undefined tests are left blank.
+- Joint targets require positive baselines, at most 20% bilateral S1 loss,
+  at least 40% left S1–right ACA reduction and nonnegative final ACA r.
+- Open `Report/Multiverse/Specificity_native/multiverse_specificity_report.html`.
+  The same folder contains `multiverse_specificity.tsv` (including failed sessions),
+  `paired_statistics.tsv`, `class_transitions.tsv` and `figures/`.
+  Exit codes are shared with SIGMA mode. Native and export results can differ
+  because the export applies additional registration and interpolation.
+
+#### Original SIGMA grid (`--mode sigma`)
 
 - Searches `sub-*/ses-*/func/regr/Multiverse_Output/*_registered_on_SIGMA_template_corrected.nii.gz`;
   downsampled 0.3 mm files and temporal means are not used.
