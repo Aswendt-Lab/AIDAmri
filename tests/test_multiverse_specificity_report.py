@@ -114,4 +114,101 @@ def test_empty_batch_is_reported(scan_data):
     html_path, rows = report.build_specificity_report(root, atlas_path)
     assert rows == []
     assert "Scans: 0; valid: 0;" in html_path.read_text()
-    assert report.main(["-i", str(root), "--atlas", str(atlas_path)]) == 1
+    assert report.main(["-i", str(root), "--mode", "sigma", "--atlas", str(atlas_path)]) == 1
+
+
+@pytest.fixture
+def native(scan_data):
+    root, atlas, _, data = scan_data
+    func = root / "sub-001/ses-1/func"
+    regr = func / "regr"
+    regr.mkdir(parents=True)
+    stem = "sub-001_EPI_mcf_f_SFRGR"
+    before = regr / (stem + ".nii.gz")
+    after = regr / (stem + "_nuisance-regressed_bold.nii.gz")
+    atlas_path = func / "sub-001_EPISmoothBet_Anno.nii.gz"
+    affine = np.eye(4)
+    affine[0, 3] = 0.003
+    nib.save(nib.Nifti1Image(atlas.get_fdata(), affine), atlas_path)
+    for path, values in ((before, data[[0, 1, 3, 2]]), (after, data)):
+        image = nib.Nifti1Image(values, np.eye(4))
+        image.header.set_xyzt_units("mm", "sec")
+        nib.save(image, path)
+    (regr / ("._" + before.name)).touch()
+    return root, func, before, after, atlas_path
+
+
+def test_native_default_report(native):
+    root, func, _, _, _ = native
+    (func / "rs-fMRI_niiData").mkdir()
+    (func / "rs-fMRI_niiData/sub-001_EPI_mcf_f_nuisance-regressed_bold.nii.gz").touch()
+    assert report.main(["-i", str(root)]) == 0
+    output = root / "Report/Multiverse/Specificity_native"
+    with (output / "multiverse_specificity.tsv").open() as handle:
+        row, = csv.DictReader(handle, delimiter="\t")
+    assert float(row["delta_contrast_L"]) == pytest.approx(1.2)
+    assert row["joint_target"] == ""
+    assert row["before_specificity_S1_L"] == "non-specific"
+    assert row["after_specificity_S1_L"] == "specific"
+    assert "L\tnon-specific\tspecific\t1" in (output / "class_transitions.tsv").read_text()
+    assert "1 valid pairs of 1" in (output / "multiverse_specificity_report.html").read_text()
+    assert (output / "paired_statistics.tsv").is_file()
+    assert len(list((output / "figures").glob("*.png"))) == 4
+
+
+@pytest.mark.parametrize("problem", ["missing", "ambiguous", "atlas", "TR", "frames", "affine"])
+def test_native_invalid_pair(native, problem):
+    _, func, before, after, atlas = native
+    if problem == "missing":
+        after.unlink()
+    elif problem == "ambiguous":
+        (before.parent / "other_SFRGR.nii.gz").touch()
+    elif problem == "atlas":
+        nib.save(nib.Nifti1Image(np.zeros((4, 1, 1)), np.eye(4)), atlas)
+    else:
+        image = nib.load(after)
+        values = image.get_fdata()
+        affine = np.eye(4)
+        if problem == "frames":
+            values = values[..., :3]
+        if problem == "affine":
+            affine[0, 3] = 0.2
+        image = nib.Nifti1Image(values, affine)
+        image.header.set_xyzt_units("mm", "sec")
+        if problem == "TR":
+            image.header.set_zooms((1, 1, 1, 2))
+        nib.save(image, after)
+    row = report.native_pair(func)
+    assert row["status"] == "error" and row["error"]
+
+
+@pytest.mark.parametrize("final_aca,hit", [(0.2, True), (-0.2, False), (0.5, False)])
+def test_joint_target_requires_nonnegative_reduced_aca(native, final_aca, hit):
+    _, func, before, after, _ = native
+    x = np.array([-1, -1, 1, 1])
+    z = np.array([-1, 1, -1, 1])
+    for path, aca in ((before, .6), (after, final_aca)):
+        image = nib.load(path)
+        values = image.get_fdata()
+        values[2, 0, 0] = .8 * x + .6 * z
+        values[3, 0, 0] = aca * x + np.sqrt(1 - aca**2) * z
+        nib.save(nib.Nifti1Image(values, image.affine, image.header), path)
+    row = report.native_pair(func)
+    assert row["S1_loss_pct"] == pytest.approx(0)
+    assert row["joint_target"] is hit
+
+
+def test_animal_level_statistics():
+    rows = []
+    for subject, change in [("A", .1), ("A", .3), ("B", .4), ("C", .6)]:
+        row = {"subject": subject}
+        for key in report.METRICS:
+            row["before_" + key] = 0.
+            row["after_" + key] = change
+        rows.append(row)
+    stats = report.paired_statistics(rows)
+    assert stats[0]["animals"] == 3
+    assert stats[0]["mean_delta"] == pytest.approx(.4)
+    assert stats[0]["ci_low"] < .4 < stats[0]["ci_high"]
+    assert stats[0]["p"] <= stats[0]["holm_p"] <= 1
+    assert stats[2]["p"] == pytest.approx(0.0741799)
