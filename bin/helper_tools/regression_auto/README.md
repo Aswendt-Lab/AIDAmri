@@ -96,3 +96,48 @@ The ZIPs contain trimmed native EPI, so the helper uses its 0.01–0.20 Hz fallb
 [standardrat]: https://doi.org/10.1038/s41593-023-01286-8
 [dataset]: https://openneuro.org/datasets/ds004116/versions/1.0.0
 [benchmark]: https://github.com/grandjeanlab/multiverse/blob/main/pipeline.md
+
+## Optional SIGMA v2 tissue probability maps
+
+The original atlas label selection remains the default. To test the
+[SIGMA Wistar v2](https://zenodo.org/records/10635831) in vivo anatomical
+probabilities, use a fresh output directory for each run. Set `ANATOMY` to
+the original in vivo template's `anatomy` directory and `INPUT` to the
+processed project with **unregressed** SFRGR images. Run from this folder.
+
+```bash
+python align_sigma_tissues.py "$ANATOMY" "$OUT/aligned"
+python prepare_sigma_tissues.py "$OUT/aligned" "$INPUT" "$OUT/native_maps"
+python Run_multiverse_regression.py "$INPUT" "$OUT/corrected" \
+    --require-sfrgr --tissue-source rgrthres --tissue-maps "$OUT/native_maps"
+```
+
+The first command uses `../ReorientBatch.py` to reorient RAS to LIP. It also accepts
+the LIP directory produced by running that script separately with `-t LIP -n`.
+The saved voxel transform always refers to the original RAS input.
+The alignment step fits the source intensity
+template to the library template by maximizing within-brain correlation.
+It saves a pull transform from library voxel indices to original voxel
+indices, plus linearly resampled images. The second command samples the
+aligned probabilities at absolute NiftyReg composite coordinates and checks
+nearest-neighbor label agreement against nonzero native annotations.
+Inspect alignment visually as well. This numerical check validates the
+deformation convention, not the anatomical accuracy of the input registration.
+
+The optional regression mode pools WM and CSF voxels with tissue probability
+at least 0.80 and GM probability at most 0.10 within the variable EPI brain
+mask. GM is an exclusion criterion. No GM time series is regressed. The actual
+binary selections are stored as `wm_used.nii.gz` and `csf_used.nii.gz`.
+The native atlas still supplies the QC seeds. Check for any spatial overlap
+between these seeds and the selected nuisance voxels. Reuse of the same
+map directory after changing its contents requires a **new output directory**.
+
+## Specificity report
+
+Run from this directory on paired native images before and after regression.
+
+```bash
+python Run_Specificity_Report_Regression.py -i /path/to/processed_data -o /path/to/report
+```
+
+Open `report.html` in the output directory. See the [report options and input formats](../Readme.md#run_specificity_report_regressionpy) for custom datasets.

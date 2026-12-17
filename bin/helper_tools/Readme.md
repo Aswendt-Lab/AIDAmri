@@ -439,13 +439,13 @@ Behavior:
 - Writes reports below `<project_dir>/Report/Multiverse/Registration/` and
   `<project_dir>/Report/Multiverse/CC/`.
 
-### `batch_multiverse_specificity_report.py`
+### `Run_Specificity_Report_Regression.py`
 
 By default, compares native SFRGR scans before and after nuisance regression.
 
 ```bash
-python bin/helper_tools/batch_multiverse_specificity_report.py -i /path/to/proc_data
-python bin/helper_tools/batch_multiverse_specificity_report.py -i /path/to/proc_data --mode sigma --atlas /path/to/SIGMA_InVivo_Anatomical_Brain_Atlas.nii.gz
+python bin/helper_tools/regression_auto/Run_Specificity_Report_Regression.py -i /path/to/proc_data
+python bin/helper_tools/regression_auto/Run_Specificity_Report_Regression.py -i /path/to/proc_data --mode sigma --atlas /path/to/SIGMA_InVivo_Anatomical_Brain_Atlas.nii.gz
 ```
 
 #### Native comparison (default)
@@ -465,11 +465,83 @@ python bin/helper_tools/batch_multiverse_specificity_report.py -i /path/to/proc_
   for percentile 95% intervals. Undefined tests are left blank.
 - Joint targets require positive baselines, at most 20% bilateral S1 loss,
   at least 40% left S1–right ACA reduction and nonnegative final ACA r.
-- Open `Report/Multiverse/Specificity_native/multiverse_specificity_report.html`.
-  The same folder contains `multiverse_specificity.tsv` (including failed sessions),
-  `paired_statistics.tsv`, `class_transitions.tsv` and `figures/`.
-  Exit codes are shared with SIGMA mode. Native and export results can differ
-  because the export applies additional registration and interpolation.
+- Open `Report/Multiverse/Specificity_native/report.html`. The previous
+  `multiverse_specificity_report.html` filename remains available. The HTML
+  embeds the summary plots. Keep the output directory together when moving
+  the report so that the interactive overlays and data links still work.
+- The report includes all valid pairs, paired slopes, target scatterplots,
+  left and right classifications, changes, target counts, confidence
+  intervals, a session table and a native seed montage for each input pair.
+  It writes `comparison.csv`, `paired_slopes.csv`, `target_results.csv`,
+  `multiverse_specificity.tsv` (including failed sessions), `paired_statistics.tsv`,
+  `class_transitions.tsv`, `plots/`, `figures/` and `overlays/`.
+  The summary uses all valid scans. For target eligibility, nonpositive
+  baselines are excluded from the corresponding percentage calculation.
+  Figure intervals use paired t intervals across subjects. The statistics
+  table uses paired bootstrap intervals. The script reads all native frames.
+  It does not run regression, registration or filtering.
+- Run with Python 3.10+ and NumPy, SciPy, NiBabel, Matplotlib and Pillow.
+  Choose a separate output directory per analysis. Rerunning into an existing
+  folder replaces generated files. Use `--workers 1` for large 4D volumes.
+
+#### Other datasets and optional panels
+
+Use the default folder discovery with a custom output and dataset title.
+
+```bash
+python bin/helper_tools/regression_auto/Run_Specificity_Report_Regression.py \
+    -i /data/experiment -o /reports/experiment --title "Study A"
+```
+
+For any directory layout, pass `--manifest pairs.csv` instead of `-i`.
+Use CSV or tab-delimited TSV. Paths can be absolute or relative to the
+manifest. Each subject/session combination must be unique. Session is optional
+for single-session studies. All images must share a native grid. BOLD images
+need a valid temporal unit and matching TR. Specify the three positive atlas
+IDs in left S1, right S1, right ACA order. The analysis retains these anatomical
+roles. Defaults are 521, 522 and 502.
+
+```csv
+subject,session,before_file,after_file,atlas_file
+animal01,day1,animal01/raw.nii.gz,animal01/clean.nii.gz,animal01/labels.nii.gz
+animal02,day1,animal02/raw.nii.gz,animal02/clean.nii.gz,animal02/labels.nii.gz
+```
+
+```bash
+python bin/helper_tools/regression_auto/Run_Specificity_Report_Regression.py \
+    --manifest pairs.csv -o /reports/study_b --title "Study B" \
+    --labels 10 20 30 --max-s1-loss 20 --min-aca-reduction 40
+```
+
+For a third condition, add an `alternative_file` column to every manifest
+row. With standard folder discovery, pass `--alternative-root /data/corrected`
+for a parallel `sub-*/ses-*/func/` tree containing each corrected filename
+directly under `func`. Supply `--alternative-name "SIGMA maps"` to label it.
+This adds a three-condition plot, counts and `alternative_statistics.csv`.
+
+To redraw from saved native measurements, pass `--table multiverse_specificity.tsv`
+and a fresh output directory. This uses the saved correlations. Pass the original
+`--labels` when describing a custom atlas. Use image inputs to measure new ROIs.
+An optional `--comparison-csv` supplies alternative scores using the columns
+`subject,session,baseline_s,baseline_a,old_s,old_a,new_s,new_a`. Here s is
+bilateral S1 and a is left S1–right ACA. The baseline and standard values must
+match within 0.0001. Omit this option if the TSV already has alternative scores.
+
+```bash
+python bin/helper_tools/regression_auto/Run_Specificity_Report_Regression.py \
+    --table /data/native_pairs.tsv -o /reports/mask_comparison \
+    --comparison-csv /data/SIGMA_tissue/comparison.csv \
+    --alternative-name "SIGMA maps" --qc-dir /data/SIGMA_tissue --pilot-size 64
+```
+
+`--pilot-size N` adds a plot and data for the first N valid scans in input
+order (sorted paths for discovery). `--qc-dir` imports the supplied study's
+alignment and example images (`01_*.png`, `02_*.png`). If it contains a
+`slices/` subdirectory, the interactive viewer expects five PNGs per subject
+named `<subject>_<layer>.png`, with layers epi, tissue, old, new and seeds.
+These subject-only images require one session per subject. Tissue panels
+must come from that dataset's mask preparation. Native seed overlays are
+generated directly during NIfTI analysis, independent of external panels.
 
 #### Original SIGMA grid (`--mode sigma`)
 

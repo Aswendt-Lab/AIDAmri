@@ -209,8 +209,28 @@ def pair_correlations(series):
     return results
 
 
+def select_tissues(mask, labels, tissue_maps, image):
+    """Select eligible tissue voxels on the native EPI grid."""
+    if tissue_maps is None:
+        wm = mask & np.isin(labels, WHITE_MATTER_LABELS)
+        csf = mask & np.isin(labels, VENTRICULAR_LABELS)
+    else:
+        probabilities = {}
+        for tissue in ("wm", "csf", "gm"):
+            values = spatial_data(tissue_maps / f"{tissue}.nii.gz", image)
+            if not np.isfinite(values).all() or values.min() < 0 or values.max() > 1:
+                raise ValueError(f"Invalid {tissue} probability map in {tissue_maps}")
+            probabilities[tissue] = values
+        eligible = mask & (probabilities["gm"] <= 0.10)
+        wm = eligible & (probabilities["wm"] >= 0.80)
+        csf = eligible & (probabilities["csf"] >= 0.80)
+        if np.any(wm & csf):
+            raise ValueError("Overlapping WM and CSF masks")
+    return wm, csf
+
+
 def run_scan(func, output, n_components, ridge, subtraction_fraction=DEFAULT_SUBTRACTION_FRACTION,
-             tissue_source_mode=DEFAULT_TISSUE_SOURCE_MODE):
+             tissue_source_mode=DEFAULT_TISSUE_SOURCE_MODE, *, tissue_maps=None):
     source, mask_file, atlas_file, motion_dir, sidecar = get_inputs(func)
     tissue_file = tissue_input(source, tissue_source_mode)
     filter_mode = bold_filter_mode(source)
@@ -240,10 +260,9 @@ def run_scan(func, output, n_components, ridge, subtraction_fraction=DEFAULT_SUB
     if not np.isfinite(data[mask]).all():
         raise ValueError(f"Non-finite values in the brain mask: {source}")
     mask &= (data.max(axis=-1) - data.min(axis=-1)) > 0
-    wm = mask & np.isin(labels, WHITE_MATTER_LABELS)
-    csf = mask & np.isin(labels, VENTRICULAR_LABELS)
+    wm, csf = select_tissues(mask, labels, tissue_maps, image)
     if not np.any(wm) or not np.any(csf):
-        raise ValueError(f"Atlas and EPI coverage leave an empty WM or CSF mask: {source}")
+        raise ValueError(f"Tissue selection and EPI coverage leave an empty WM or CSF mask: {source}")
     tissue_mask = wm | csf
     tissue_filter = filter_mode
     tissue_filter_sigmas = None
@@ -329,6 +348,12 @@ def run_scan(func, output, n_components, ridge, subtraction_fraction=DEFAULT_SUB
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".regression-", dir=output.parent) as staging:
         stage = Path(staging)
+        if tissue_maps is not None:
+            qc.update(tissue_maps=str(tissue_maps), tissue_probability_min=0.80,
+                      gm_probability_max=0.10, seed_atlas=qc.pop("tissue_atlas"))
+            for name, selected in (("wm", wm), ("csf", csf)):
+                nib.save(nib.Nifti1Image(selected.astype(np.uint8), image.affine),
+                         stage / f"{name}_used.nii.gz")
         denoised = nib.Nifti1Image(corrected, image.affine, header=image.header.copy())
         denoised.set_data_dtype(np.float32)
         denoised.header.set_zooms((*image.header.get_zooms()[:3], tr))
@@ -360,6 +385,8 @@ def main():
                         help="Tissue input when _SFRGR is available (default: %(default)s)")
     parser.add_argument("--ridge", type=float, default=0.0,
                         help="Penalty on standardized nuisance coefficients (default: 0, ordinary least squares)")
+    parser.add_argument("--tissue-maps", type=Path,
+                        help="Native wm, csf and gm probability maps under sub-*/ses-*/func")
     args = parser.parse_args()
     source, destination = args.input_root.resolve(), args.output_root.resolve()
     if source == destination or source in destination.parents:
@@ -378,6 +405,7 @@ def main():
     completed = skipped = failed = 0
     for func in scans:
         relative = func.relative_to(source)
+        maps = args.tissue_maps.resolve() / relative if args.tissue_maps else None
         output = destination / relative
         if args.require_sfrgr and not data_files(func / "regr", "*_SFRGR.nii.gz"):
             failed += 1
@@ -392,6 +420,9 @@ def main():
                 filter_mode = bold_filter_mode(current_source)
                 if ((qc["aCompCor_components"], qc["ridge_penalty"]) != (args.components, args.ridge)
                         or qc.get("source") != str(current_source)
+                        or qc.get("tissue_maps") != (str(maps) if maps else None)
+                        or (maps and not all((output / f"{name}_used.nii.gz").is_file()
+                                             for name in ("wm", "csf")))
                         or qc.get("bold_temporal_filter") != filter_mode
                         or qc.get("motion_passband_hz") != list(PASSBAND_HZ)
                         or qc.get("subtraction_fraction") != args.subtraction_fraction
@@ -407,7 +438,8 @@ def main():
             print(f"SKIPPED {relative}: complete output already exists", flush=True)
             continue
         try:
-            run_scan(func, output, args.components, args.ridge, args.subtraction_fraction, args.tissue_source)
+            run_scan(func, output, args.components, args.ridge, args.subtraction_fraction,
+                     args.tissue_source, tissue_maps=maps)
         except (OSError, ValueError, np.linalg.LinAlgError, nib.filebasedimages.ImageFileError) as error:
             failed += 1
             print(f"FAILED {relative}: {error}", flush=True)

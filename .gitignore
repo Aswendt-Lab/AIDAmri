@@ -154,3 +154,6 @@ CMakeFiles/
 /Publication_AIDAmri_based_on_mouse.pdf
 /tests/*
 !/tests/test_multiverse_specificity_report.py
+
+!/tests/test_sigma_tissues.py
+/Specificity_plots/

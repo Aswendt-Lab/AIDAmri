@@ -6,7 +6,7 @@ import nibabel as nib
 import numpy as np
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "bin/helper_tools/batch_multiverse_specificity_report.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "bin/helper_tools/regression_auto/Run_Specificity_Report_Regression.py"
 spec = importlib.util.spec_from_file_location("specificity_report", SCRIPT)
 report = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(report)
@@ -212,3 +212,60 @@ def test_animal_level_statistics():
     assert stats[0]["ci_low"] < .4 < stats[0]["ci_high"]
     assert stats[0]["p"] <= stats[0]["holm_p"] <= 1
     assert stats[2]["p"] == pytest.approx(0.0741799)
+
+
+def test_custom_manifest_and_replot(native):
+    root, _, before, after, atlas = native
+    first = root / "raw.nii.gz"
+    second = root / "clean.nii.gz"
+    before.rename(first)
+    after.rename(second)
+    labels = np.array([10, 10, 20, 30], dtype=np.int16).reshape(4, 1, 1)
+    nib.save(nib.Nifti1Image(labels, np.eye(4)), root / "regions.nii.gz")
+    nib.save(nib.load(second), root / "third.nii.gz")
+    manifest = root / "pairs.csv"
+    manifest.write_text(
+        "subject,before_file,after_file,atlas_file,alternative_file\n"
+        "mouse-A,raw.nii.gz,clean.nii.gz,regions.nii.gz,third.nii.gz\n"
+    )
+    out = root / "custom"
+    args = ["--labels", "10", "20", "30", "--title", "Lab <A>", "--max-s1-loss", "15"]
+    assert report.main(["--manifest", str(manifest), "-o", str(out), "--pilot-size", "1", *args]) == 0
+    page = (out / "report.html").read_text()
+    assert "Lab &lt;A&gt;" in page and "10 left S1" in page and "≤15%" in page
+    assert page.count("data:image/png;base64,") == 8
+    assert (out / "overlays/native_0.png").is_file()
+    assert (out / "plots/target_results.svg").is_file()
+    with (out / "paired_slopes.csv").open() as stream:
+        row, = csv.DictReader(stream)
+    assert row["subject"] == "mouse-A"
+    assert float(row["contrast_slope"]) == pytest.approx(1.2)
+    first.unlink()
+    rerun = root / "rerun"
+    assert report.main(["--table", str(out / "multiverse_specificity.tsv"), "-o", str(rerun), *args]) == 0
+    assert (out / "comparison.csv").read_bytes() == (rerun / "comparison.csv").read_bytes()
+    assert "Pilot subset" not in (rerun / "report.html").read_text()
+
+
+def test_reject_mismatched_comparison(native):
+    root, func, *_ = native
+    row = report.native_pair(func)
+    table = root / "wrong.csv"
+    table.write_text("subject,session,baseline_s,baseline_a,old_s,old_a,new_s,new_a\n"
+                     "sub-001,ses-1,0.75,0.2,0.5,0.2,0.5,0.1\n")
+    with pytest.raises(ValueError, match="Comparison mismatch"):
+        report.attach_comparison([row], table)
+
+
+def test_configurable_targets_and_duplicate_ids():
+    row = dict(before_r_S1_L_S1_R=.5, after_r_S1_L_S1_R=.4,
+               before_r_S1_L_ACA_R=.5, after_r_S1_L_ACA_R=.3)
+    assert report.targets(row, report.Settings()) == (True, True)
+    assert report.targets(row, report.Settings(max_loss=15, min_reduction=50)) == (False, False)
+    with pytest.raises(ValueError, match="Duplicate"):
+        report.indexed([dict(subject="One"), dict(subject="One")])
+
+
+def test_empty_native_report(tmp_path):
+    assert report.main(["-i", str(tmp_path), "-o", str(tmp_path / "out")]) == 1
+    assert "No valid pairs" in (tmp_path / "out/report.html").read_text()
