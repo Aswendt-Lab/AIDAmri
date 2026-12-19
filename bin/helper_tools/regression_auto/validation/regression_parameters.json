@@ -1,0 +1,44 @@
+{
+  "reference_revision": "4e7db70",
+  "species": "rat",
+  "atlas": "SIGMA Wistar 2.0 in vivo, native labels",
+  "roi_order": [
+    "left_S1",
+    "right_S1",
+    "right_ACA"
+  ],
+  "atlas_labels": [
+    521,
+    522,
+    502
+  ],
+  "discarded_initial_volumes": 5,
+  "original_nuisance": {
+    "tissue_input": "RGRthres",
+    "joint_components": 2,
+    "ridge": 0,
+    "subtraction_fraction": 0.5,
+    "motion": [
+      "Rz",
+      "Tx",
+      "Ty"
+    ],
+    "motion_passband_hz": [
+      0.01,
+      0.2
+    ],
+    "tissue_filter": "matched band-pass, sigmas 50 and 2.5 volumes"
+  },
+  "exploratory_criteria": {
+    "minimum_s1_retention": 0.8,
+    "maximum_aca_retention": 0.6,
+    "minimum_final_aca": 0,
+    "require_positive_baselines": true
+  },
+  "aggregate_absolute_tolerance": 0.0001,
+  "template_tissues": {
+    "orientation": "LIP",
+    "min_tissue_probability": 0.8,
+    "max_gray_matter_probability": 0.1
+  }
+}

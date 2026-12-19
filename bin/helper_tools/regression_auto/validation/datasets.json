@@ -1,0 +1,15 @@
+[
+  {
+    "dataset": "RAT_01",
+    "animals": 193,
+    "runs": 193,
+    "tr_seconds": 1.0,
+    "retained_frames": 995,
+    "voxel_mm": [
+      0.4,
+      0.4,
+      1.1
+    ],
+    "selection": "Registered native scans with matched baseline, original and template-tissue outputs. The initial 64 scans are included in the full set."
+  }
+]

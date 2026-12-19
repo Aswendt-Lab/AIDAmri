@@ -1,0 +1,4 @@
+dataset,subset,method,animals,runs,mean_s1_s1,mean_s1_aca,mean_contrast
+RAT_01,full,baseline,193,193,0.606986,0.409898,0.197089
+RAT_01,full,original_nuisance,193,193,0.560147,0.288327,0.271820
+RAT_01,full,template_nuisance,193,193,0.567500,0.310432,0.257068
