@@ -1,0 +1,16 @@
+dataset,subset,method,animals,runs,mean_s1_s1,mean_s1_aca,mean_contrast
+MOUSE_01,full,baseline,5,5,-0.090623,-0.055120,-0.035503
+MOUSE_01,full,original_nuisance,5,5,-0.069808,-0.019725,-0.050083
+MOUSE_01,full,recorded_physiology,5,5,-0.115325,-0.041365,-0.073960
+MOUSE_02,full,baseline,59,64,0.376326,0.181293,0.195034
+MOUSE_02,full,original_nuisance,59,64,0.345513,0.132650,0.212863
+MOUSE_02,full,recorded_physiology,59,64,0.352238,0.168056,0.184182
+MOUSE_02,alignment,baseline,24,24,0.414387,0.194661,0.219726
+MOUSE_02,alignment,original_nuisance,24,24,0.373316,0.141250,0.232066
+MOUSE_02,alignment,recorded_physiology,24,24,0.370264,0.169080,0.201184
+MOUSE_02,alignment,aligned_physiology,24,24,0.346983,0.173271,0.173712
+MOUSE_02,evaluation,baseline,12,12,0.383826,0.277023,0.106802
+MOUSE_02,evaluation,original_nuisance,12,12,0.355133,0.226559,0.128574
+MOUSE_02,evaluation,recorded_physiology,12,12,0.323390,0.234847,0.088544
+MOUSE_02,evaluation,aligned_physiology,12,12,0.313722,0.238185,0.075537
+MOUSE_02,evaluation,separate_tissues,12,12,0.371132,0.249066,0.122066

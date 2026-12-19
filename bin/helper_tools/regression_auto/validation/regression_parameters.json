@@ -1,0 +1,64 @@
+{
+  "reference_revision": "a6d2067",
+  "species": "mouse",
+  "atlas": "Allen mouse parental split, hemisphere offset 2000",
+  "roi_order": [
+    "left_S1",
+    "right_S1",
+    "right_ACA"
+  ],
+  "atlas_labels": [
+    329,
+    2329,
+    2031
+  ],
+  "discarded_initial_volumes": 5,
+  "original_nuisance": {
+    "tissue_input": "RGRthres",
+    "joint_components": 2,
+    "ridge": 0,
+    "subtraction_fraction": 0.5,
+    "motion": [
+      "Rz",
+      "Tx",
+      "Ty"
+    ],
+    "motion_passband_hz": [
+      0.01,
+      0.2
+    ],
+    "tissue_filter": "100 s high-pass"
+  },
+  "exploratory_criteria": {
+    "minimum_s1_retention": 0.8,
+    "maximum_aca_retention": 0.6,
+    "minimum_final_aca": 0,
+    "require_positive_baselines": true
+  },
+  "aggregate_absolute_tolerance": 0.0001,
+  "physiology": {
+    "slice_timing_correction": false,
+    "highpass_seconds": 100,
+    "removed_design_columns_one_based": [
+      1,
+      2,
+      7,
+      9,
+      11,
+      12,
+      13
+    ],
+    "aligned_variant_motion_offset_frames": 5
+  },
+  "separate_tissues": {
+    "components_per_compartment": 1,
+    "motion_highpass_seconds": 100,
+    "fractions": [
+      0.25,
+      0.5,
+      0.75
+    ],
+    "selection": "Minimize mean absolute S1-ACA, retaining at least 90 percent of positive group mean bilateral S1. Prefer smaller dose on ties. Fallback 0.25.",
+    "chosen_fraction": 0.25
+  }
+}

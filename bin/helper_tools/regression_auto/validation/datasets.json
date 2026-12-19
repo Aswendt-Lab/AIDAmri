@@ -1,0 +1,47 @@
+[
+  {
+    "dataset": "MOUSE_01",
+    "animals": 5,
+    "runs": 5,
+    "tr_seconds": 1.42,
+    "frames": [
+      105
+    ],
+    "voxel_mm": [
+      0.140625,
+      0.140625,
+      0.6
+    ],
+    "selection": "Matched feasibility runs including low-coverage cases. One study per animal."
+  },
+  {
+    "dataset": "MOUSE_02",
+    "animals": 59,
+    "runs": 64,
+    "tr_seconds": 1.42,
+    "frames": [
+      105,
+      355,
+      500
+    ],
+    "run_counts": [
+      47,
+      14,
+      3
+    ],
+    "selection": "Complete prescribed EPI with matching recording, verified slice trigger counts and timing. Exclude shortened, incomplete and unmatched acquisitions. Retain low coverage.",
+    "verified_subset_voxel_mm": {
+      "105": [
+        0.140625,
+        0.140625,
+        0.5
+      ],
+      "355": [
+        0.182292,
+        0.182292,
+        0.5
+      ]
+    },
+    "other_voxel_sizes": "Check native headers. No inference from acquisition length."
+  }
+]

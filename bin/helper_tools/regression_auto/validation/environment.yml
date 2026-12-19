@@ -1,0 +1,12 @@
+# Reference table verification only. Original processing environments were not frozen.
+name: specificity-validation
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11.11
+  - pip
+  - pip:
+      - numpy==2.4.6
+      - scipy==1.17.1
+      - nibabel==5.5.0
+      - matplotlib==3.11.2
