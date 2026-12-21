@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mouse nuisance regression · Matched SUSAN comparison</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1120px;padding:3vw;background:#f4f7f8;color:#193345;font:16px/1.5 system-ui,sans-serif}
+header,section{padding:clamp(16px,3vw,32px);background:white;margin:1rem 0;border-radius:12px}
+h1,h2,p{margin:0 0 .8rem}h1{font-size:clamp(1.7rem,4vw,2.7rem);line-height:1.12}
+a,summary,b{color:#006857}summary{cursor:pointer;font-weight:650;padding:.75rem 0}
+details+details{border-top:1px solid #dfe8eb}img{width:100%;height:auto}div{overflow:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:.92rem}
+td,th{padding:.5rem;text-align:right;border-bottom:1px solid #dfe8eb;white-space:nowrap}
+td:first-child,th:first-child{text-align:left}th{background:#193345;color:white}.selected{background:#dff5ee;font-weight:600}
+</style>
+<header><p><b>AIDAmri &nbsp; / &nbsp; Allen mouse atlas &nbsp; / &nbsp; 64 acquisitions · 59 mice</b></p>
+<h1>How much bilateral S1 connectivity survives nuisance regression?</h1>
+<p>With matched SUSAN smoothing, <b>joint1-bp-75</b> reduced mean bilateral S1 by 9.3% and left S1–right ACA by 37.7%. Only full subtraction met both pooled targets among the five fixed candidates. No candidate met them at every duration.</p>
+<a href="summary.csv">Download aggregate results</a> · <a href="#duration">Compare durations</a> · <a href="#pairs">Explore paired plots</a></header>
+<section><h2>Mean connectivity by mouse</h2>
+<p>We averaged all-frame Pearson correlations within mice, then across mice. Changes use the signed baseline means. Contrast is bilateral S1 minus left S1–right ACA. The baseline uses no recorded physiology or nuisance regression. N0 is joint2-bp-50. N1 used varying settings.</p>
+<p>Both targets require ≤20% S1 loss, ≥40% ACA reduction and nonnegative final ACA. Counts include only mice with two positive baseline correlations. Negative ACA counts use all mice in each group.</p>
+<details open><summary>All durations · 64 scans · 59 mice</summary>
+<div><table><thead><tr><th>Model</th><th>S1–S1</th><th>S1–ACA</th><th>Contrast</th><th>Δ S1–S1</th><th>Δ S1–ACA</th><th>Both targets</th><th>Negative ACA</th></tr></thead><tbody>
+<tr><td>Baseline</td><td>0.3840</td><td>0.1957</td><td>0.1883</td><td>—</td><td>—</td><td>—</td><td>9/59</td></tr>
+<tr><td>N0</td><td>0.3536</td><td>0.1431</td><td>0.2105</td><td>-7.9%</td><td>-26.9%</td><td>8/45</td><td>12/59</td></tr>
+<tr><td>N1</td><td>0.3265</td><td>0.1125</td><td>0.2140</td><td>-15.0%</td><td>-42.5%</td><td>8/45</td><td>11/59</td></tr>
+<tr class="selected"><td>joint1-bp-75</td><td>0.3484</td><td>0.1219</td><td>0.2265</td><td>-9.3%</td><td>-37.7%</td><td>9/45</td><td>8/59</td></tr>
+<tr><td>joint1-bp-100</td><td>0.3346</td><td>0.0992</td><td>0.2355</td><td>-12.8%</td><td>-49.3%</td><td>7/45</td><td>12/59</td></tr>
+<tr><td>joint1-hp-75</td><td>0.3509</td><td>0.1297</td><td>0.2213</td><td>-8.6%</td><td>-33.7%</td><td>8/45</td><td>10/59</td></tr>
+<tr><td>joint2-hp-50</td><td>0.3583</td><td>0.1467</td><td>0.2116</td><td>-6.7%</td><td>-25.0%</td><td>7/45</td><td>12/59</td></tr>
+<tr><td>joint3-bp-50</td><td>0.3409</td><td>0.1340</td><td>0.2070</td><td>-11.2%</td><td>-31.5%</td><td>6/45</td><td>13/59</td></tr>
+</tbody></table></div></details>
+<details ><summary>105 frames · 47 scans · 45 mice</summary>
+<div><table><thead><tr><th>Model</th><th>S1–S1</th><th>S1–ACA</th><th>Contrast</th><th>Δ S1–S1</th><th>Δ S1–ACA</th><th>Both targets</th><th>Negative ACA</th></tr></thead><tbody>
+<tr><td>Baseline</td><td>0.3547</td><td>0.1626</td><td>0.1922</td><td>—</td><td>—</td><td>—</td><td>8/45</td></tr>
+<tr><td>N0</td><td>0.3391</td><td>0.1282</td><td>0.2109</td><td>-4.4%</td><td>-21.2%</td><td>6/33</td><td>9/45</td></tr>
+<tr><td>N1</td><td>0.3307</td><td>0.1191</td><td>0.2116</td><td>-6.8%</td><td>-26.7%</td><td>7/33</td><td>8/45</td></tr>
+<tr class="selected"><td>joint1-bp-75</td><td>0.3457</td><td>0.1249</td><td>0.2208</td><td>-2.5%</td><td>-23.2%</td><td>7/33</td><td>7/45</td></tr>
+<tr><td>joint1-bp-100</td><td>0.3425</td><td>0.1165</td><td>0.2261</td><td>-3.4%</td><td>-28.3%</td><td>5/33</td><td>10/45</td></tr>
+<tr><td>joint1-hp-75</td><td>0.3479</td><td>0.1365</td><td>0.2114</td><td>-1.9%</td><td>-16.1%</td><td>7/33</td><td>6/45</td></tr>
+<tr><td>joint2-hp-50</td><td>0.3445</td><td>0.1336</td><td>0.2109</td><td>-2.9%</td><td>-17.8%</td><td>6/33</td><td>7/45</td></tr>
+<tr><td>joint3-bp-50</td><td>0.3333</td><td>0.1233</td><td>0.2100</td><td>-6.0%</td><td>-24.2%</td><td>5/33</td><td>9/45</td></tr>
+</tbody></table></div></details>
+<details ><summary>355 frames · 14 scans · 14 mice</summary>
+<div><table><thead><tr><th>Model</th><th>S1–S1</th><th>S1–ACA</th><th>Contrast</th><th>Δ S1–S1</th><th>Δ S1–ACA</th><th>Both targets</th><th>Negative ACA</th></tr></thead><tbody>
+<tr><td>Baseline</td><td>0.4401</td><td>0.2770</td><td>0.1631</td><td>—</td><td>—</td><td>—</td><td>1/14</td></tr>
+<tr><td>N0</td><td>0.3867</td><td>0.1811</td><td>0.2055</td><td>-12.1%</td><td>-34.6%</td><td>1/11</td><td>4/14</td></tr>
+<tr><td>N1</td><td>0.3084</td><td>0.0896</td><td>0.2188</td><td>-29.9%</td><td>-67.6%</td><td>0/11</td><td>4/14</td></tr>
+<tr class="selected"><td>joint1-bp-75</td><td>0.3482</td><td>0.1091</td><td>0.2391</td><td>-20.9%</td><td>-60.6%</td><td>1/11</td><td>2/14</td></tr>
+<tr><td>joint1-bp-100</td><td>0.3050</td><td>0.0468</td><td>0.2582</td><td>-30.7%</td><td>-83.1%</td><td>1/11</td><td>3/14</td></tr>
+<tr><td>joint1-hp-75</td><td>0.3546</td><td>0.1046</td><td>0.2501</td><td>-19.4%</td><td>-62.2%</td><td>0/11</td><td>5/14</td></tr>
+<tr><td>joint2-hp-50</td><td>0.3918</td><td>0.1781</td><td>0.2138</td><td>-11.0%</td><td>-35.7%</td><td>0/11</td><td>5/14</td></tr>
+<tr><td>joint3-bp-50</td><td>0.3512</td><td>0.1598</td><td>0.1915</td><td>-20.2%</td><td>-42.3%</td><td>0/11</td><td>5/14</td></tr>
+</tbody></table></div></details>
+<details ><summary>500 frames · 3 scans · 3 mice</summary>
+<div><table><thead><tr><th>Model</th><th>S1–S1</th><th>S1–ACA</th><th>Contrast</th><th>Δ S1–S1</th><th>Δ S1–ACA</th><th>Both targets</th><th>Negative ACA</th></tr></thead><tbody>
+<tr><td>Baseline</td><td>0.3797</td><td>0.3049</td><td>0.0748</td><td>—</td><td>—</td><td>—</td><td>0/3</td></tr>
+<tr><td>N0</td><td>0.2522</td><td>0.1824</td><td>0.0698</td><td>-33.6%</td><td>-40.2%</td><td>1/3</td><td>0/3</td></tr>
+<tr><td>N1</td><td>0.1798</td><td>0.1015</td><td>0.0783</td><td>-52.6%</td><td>-66.7%</td><td>1/3</td><td>0/3</td></tr>
+<tr class="selected"><td>joint1-bp-75</td><td>0.1892</td><td>0.1035</td><td>0.0857</td><td>-50.2%</td><td>-66.1%</td><td>1/3</td><td>0/3</td></tr>
+<tr><td>joint1-bp-100</td><td>0.1606</td><td>0.0570</td><td>0.1036</td><td>-57.7%</td><td>-81.3%</td><td>1/3</td><td>1/3</td></tr>
+<tr><td>joint1-hp-75</td><td>0.1830</td><td>0.1032</td><td>0.0798</td><td>-51.8%</td><td>-66.1%</td><td>1/3</td><td>0/3</td></tr>
+<tr><td>joint2-hp-50</td><td>0.2537</td><td>0.1831</td><td>0.0706</td><td>-33.2%</td><td>-39.9%</td><td>1/3</td><td>0/3</td></tr>
+<tr><td>joint3-bp-50</td><td>0.2571</td><td>0.1744</td><td>0.0828</td><td>-32.3%</td><td>-42.8%</td><td>1/3</td><td>0/3</td></tr>
+</tbody></table></div></details>
+</section>
+<section id="duration"><h2>Duration matters</h2>
+<p>Frame counts include five discarded volumes at TR 1.42 s. Mice can contribute to multiple durations. The upper right region beyond both dashed lines favors S1 retention and ACA reduction. Only joint1-hp-75 reached both targets at 355 frames. All five lost over 30% of bilateral S1 at 500 frames.</p>
+<img src="figures/retention.png" alt="Bilateral S1 retained versus ACA reduction by duration">
+<h2>Change from matched baseline</h2>
+<p>Dots show changes in Pearson r and lines show 95% paired percentile intervals from 12,000 mouse resamples. These exploratory intervals have no multiplicity correction. Estimates from three mice at 500 frames are especially uncertain.</p>
+<img src="figures/paired_effects.png" alt="Paired differences in S1, ACA and contrast by duration and model"></section>
+<section id="pairs"><h2>Paired mouse results</h2>
+<p>Thin lines connect the two conditions within a mouse. Dark lines show the group means. Each row represents an acquisition duration.</p>
+<details open><summary>joint1-bp-75</summary>
+<img src="figures/joint1-bp-75.png" alt="joint1-bp-75 paired S1, ACA and contrast correlations across three durations"></details>
+<details ><summary>joint1-bp-100</summary>
+<img src="figures/joint1-bp-100.png" alt="joint1-bp-100 paired S1, ACA and contrast correlations across three durations"></details>
+<details ><summary>joint1-hp-75</summary>
+<img src="figures/joint1-hp-75.png" alt="joint1-hp-75 paired S1, ACA and contrast correlations across three durations"></details>
+<details ><summary>joint2-hp-50</summary>
+<img src="figures/joint2-hp-50.png" alt="joint2-hp-50 paired S1, ACA and contrast correlations across three durations"></details>
+<details ><summary>joint3-bp-50</summary>
+<img src="figures/joint3-bp-50.png" alt="joint3-bp-50 paired S1, ACA and contrast correlations across three durations"></details>
+</section><section><h2>Interpretation limits</h2>
+<p>The same mice informed candidate selection. Duration, protocol and cohort differences can all affect these comparisons. Lower S1–ACA alone cannot demonstrate preserved neural signals. Check registration, masks and individual negative correlations on new data.</p>
+<p>The cohort used full-precision inputs. The 16-bit teaching example is a separate storage check on one of the short scans.</p></section></html>

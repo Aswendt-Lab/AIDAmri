@@ -7,6 +7,7 @@ import re
 import tempfile
 from functools import lru_cache
 from pathlib import Path
+from typing import NamedTuple
 
 import nibabel as nib
 import numpy as np
@@ -20,9 +21,45 @@ SEED_LABELS = {"S1_L": 329, "S1_R": 2329, "ACA_R": 2031}
 MOTION_COLUMNS = (2, 3, 4)  # MCFLIRT Rz, Tx, Ty
 PASSBAND_HZ = (0.01, 0.20)  # Motion regressors only.
 DISCARDED_VOLUMES = 5
-DEFAULT_COMPONENTS = 2
-DEFAULT_SUBTRACTION_FRACTION = 0.50
+DEFAULT_PRESET = "joint1-bp-75"
 DEFAULT_TISSUE_SOURCE_MODE = "rgrthres"
+
+
+class Settings(NamedTuple):
+    components: int
+    motion_filter: str
+    fraction: float
+
+
+PRESETS = {
+    "joint1-bp-75": Settings(1, "bp", 0.75),
+    "joint1-bp-100": Settings(1, "bp", 1.0),
+    "joint1-hp-75": Settings(1, "hp", 0.75),
+    "joint2-hp-50": Settings(2, "hp", 0.50),
+    "joint3-bp-50": Settings(3, "bp", 0.50),
+    "joint2-bp-50": Settings(2, "bp", 0.50),  # Historical N0 comparator
+}
+
+
+def resolve_settings(preset, separate_tissues, n_components, subtraction_fraction):
+    if separate_tissues:
+        if preset is not None:
+            raise ValueError("Joint presets cannot be combined with separate tissues")
+        base = Settings(2, "hp", 0.50)
+    else:
+        name = DEFAULT_PRESET if preset is None else preset
+        if name not in PRESETS:
+            raise ValueError(f"Unknown nuisance preset: {name}")
+        base = PRESETS[name]
+    count = base.components if n_components is None else n_components
+    fraction = base.fraction if subtraction_fraction is None else subtraction_fraction
+    if separate_tissues and count != 2:
+        raise ValueError("Separate tissue model requires one WM and one CSF component")
+    if count < 1 or not 0 <= fraction <= 1:
+        raise ValueError(
+            "Use a positive component count and a fraction between 0 and 1"
+        )
+    return Settings(count, base.motion_filter, fraction)
 
 
 def data_files(directory, pattern):
@@ -219,12 +256,27 @@ def select_tissues(mask, labels, detail):
 def run_scan(
     func,
     output,
-    n_components,
-    ridge,
-    subtraction_fraction=DEFAULT_SUBTRACTION_FRACTION,
+    n_components=None,
+    ridge=0.0,
+    subtraction_fraction=None,
     tissue_source_mode=DEFAULT_TISSUE_SOURCE_MODE,
     separate_tissues=False,
+    *,
+    preset=None,
 ):
+    settings = resolve_settings(
+        preset, separate_tissues, n_components, subtraction_fraction
+    )
+    n_components, motion_filter, subtraction_fraction = settings
+    effective_preset = "custom"
+    if (
+        not separate_tissues
+        and ridge == 0
+        and tissue_source_mode == DEFAULT_TISSUE_SOURCE_MODE
+    ):
+        effective_preset = next(
+            (key for key, value in PRESETS.items() if value == settings), "custom"
+        )
     source, mask_file, atlas_file, motion_dir, sidecar = get_inputs(func)
     tissue_file = tissue_input(source, tissue_source_mode)
     detail_file = one_file(func, "*Bet_AnnoSplit.nii.gz")
@@ -232,14 +284,19 @@ def run_scan(
     if len(image.shape) != 4:
         raise ValueError(f"Expected a 4D native EPI: {source}")
     tr = repetition_time(image, sidecar)
-    if not np.isfinite(tr) or tr <= 0 or PASSBAND_HZ[1] >= 0.5 / tr:
+    if (
+        not np.isfinite(tr)
+        or tr <= 0
+        or (motion_filter == "bp" and PASSBAND_HZ[1] >= 0.5 / tr)
+    ):
         raise ValueError(
             f"Invalid TR or passband exceeds Nyquist at TR={tr:g} s: {source}"
         )
     edge = round(30 / tr)
     if image.shape[3] <= 2 * edge + 5:
         raise ValueError(f"Too few frames after trimming filter edges: {source}")
-    filter_sos = butter(2, PASSBAND_HZ, btype="bandpass", fs=1 / tr, output="sos")
+    if motion_filter == "bp":
+        filter_sos = butter(2, PASSBAND_HZ, btype="bandpass", fs=1 / tr, output="sos")
 
     def bandpass(values):
         result = sosfiltfilt(filter_sos, detrend(values, axis=0), axis=0)
@@ -284,10 +341,6 @@ def run_scan(
         tissue_series -= tissue_series.mean(axis=0)
         tissue_filter = "matched_fsl_highpass"
     if separate_tissues:
-        if n_components != 2:
-            raise ValueError(
-                "Separate tissue model requires one WM and one CSF component"
-            )
         compcor = np.column_stack(
             [
                 components(tissue_series[:, selected[tissue_mask]], 1)
@@ -299,7 +352,7 @@ def run_scan(
     motion = [
         (
             fsl_highpass(trace, round(100 / (2 * tr), 6))
-            if separate_tissues
+            if motion_filter == "hp"
             else bandpass(trace)
         )
         for trace in read_motion(motion_dir, image.shape[2], image.shape[3])
@@ -353,8 +406,10 @@ def run_scan(
         "volumes": image.shape[3],
         "csf_atlas": str(detail_file),
         "bold_temporal_filter": "upstream_sfrgr",
-        "motion_passband_hz": None if separate_tissues else PASSBAND_HZ,
-        "motion_highpass_seconds": 100 if separate_tissues else None,
+        "preset": effective_preset,
+        "motion_filter": motion_filter,
+        "motion_passband_hz": PASSBAND_HZ if motion_filter == "bp" else None,
+        "motion_highpass_seconds": 100 if motion_filter == "hp" else None,
         "separate_tissues": separate_tissues,
         "aCompCor_components": n_components,
         "ridge_penalty": ridge,
@@ -418,19 +473,21 @@ def main():
     parser.add_argument(
         "--subject",
         action="append",
-        help="Process a subject ID, e.g. sub-300100; repeatable",
+        help="Process a subject ID, e.g. sub-demo1; repeatable",
+    )
+    model = parser.add_mutually_exclusive_group()
+    model.add_argument(
+        "--preset",
+        choices=PRESETS,
+        help=f"Joint WM/CSF model (default: {DEFAULT_PRESET})",
     )
     parser.add_argument(
-        "--components",
-        type=int,
-        default=DEFAULT_COMPONENTS,
-        help="Number of WM/CSF PCs (default: %(default)s)",
+        "--components", type=int, help="Override the preset WM/CSF PC count"
     )
     parser.add_argument(
         "--subtraction-fraction",
         type=float,
-        default=DEFAULT_SUBTRACTION_FRACTION,
-        help="Fraction of the fitted nuisance signal to subtract, from 0 to 1 (default: %(default)s)",
+        help="Override the fraction of the full nuisance fit to subtract (0 to 1)",
     )
     parser.add_argument(
         "--tissue-source",
@@ -444,7 +501,7 @@ def main():
         default=0.0,
         help="Penalty on standardized nuisance coefficients (default: 0, ordinary least squares)",
     )
-    parser.add_argument(
+    model.add_argument(
         "--separate-tissues",
         action="store_true",
         help="Experimental WM PC1 and ventricular PC1 with BOLD-matched motion high-pass",
@@ -453,12 +510,17 @@ def main():
     source, destination = args.input_root.resolve(), args.output_root.resolve()
     if source == destination or source in destination.parents:
         parser.error("Output must be outside the input dataset")
-    if args.components < 1 or not np.isfinite(args.ridge) or args.ridge < 0:
-        parser.error(
-            "Components must be positive and ridge must be finite and nonnegative"
+    if not np.isfinite(args.ridge) or args.ridge < 0:
+        parser.error("Ridge must be finite and nonnegative")
+    try:
+        resolve_settings(
+            args.preset,
+            args.separate_tissues,
+            args.components,
+            args.subtraction_fraction,
         )
-    if not 0 <= args.subtraction_fraction <= 1:
-        parser.error("Subtraction fraction must be between 0 and 1")
+    except ValueError as error:
+        parser.error(str(error))
     selected = set(args.subject or [])
     scans = [
         p
@@ -488,6 +550,7 @@ def main():
                 args.subtraction_fraction,
                 args.tissue_source,
                 args.separate_tissues,
+                preset=args.preset,
             )
         except (
             OSError,

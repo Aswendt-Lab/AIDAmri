@@ -2,6 +2,109 @@
 
 **In progress** — Mouse-specific nuisance regression and physiology comparisons are under evaluation.
 
+## Try the bundled example
+
+From the repository root, run `python bin/helper_tools/regression_auto/examples/verify.py`
+with NumPy, SciPy, nibabel and Matplotlib installed. This checks the default
+regression and report on [one processed 105-frame acquisition](examples/README.md).
+Scaled 16-bit storage keeps the input at 16.07 MiB. On this scan, all four
+correlations agreed with the original within 0.000016. Ten near-zero voxels
+outside the scored regions became constant.
+
+For the full-precision cohort, open [the offline HTML report](validation/report.html)
+locally with its figures directory or download the [aggregate CSV](validation/summary.csv).
+The report covers 64 acquisitions from 59 mice. The paired plots below show the
+default by acquired frame count.
+
+![Default preset paired S1, ACA and contrast results by duration](validation/figures/joint1-bp-75.png)
+
+## Fixed mouse presets
+
+Run from the repository root with Python, NumPy, SciPy and nibabel. Set
+`baseline` to the processed **without-physio** root and `out` to a separate
+directory. Use a fresh output directory per model. The runner refuses to
+overwrite existing scan outputs.
+
+```sh
+helpers=bin/helper_tools/regression_auto
+python "$helpers/Run_Mouse_Regression.py" "$baseline" "$out/joint1-bp-75"
+python "$helpers/Run_Mouse_Regression.py" "$baseline" "$out/joint1-hp-75" --preset joint1-hp-75
+python "$helpers/Run_Specificity_Report_Regression.py" -i "$baseline" \
+  --nuisance-root "$out/joint1-bp-75" -o "$out/report-75"
+```
+
+**`joint1-bp-75` is the standalone default.** Each preset in the tables below
+applies a fixed model to every scan, regardless of duration. The number after
+`joint` counts principal components pooled across standardized WM and ventricular
+CSF signals from pre-smoothing RGRthres with a 100 s high-pass. The middle code
+controls only slice-wise motion (Rz, Tx, Ty). `bp` detrends and band-passes at
+0.01–0.20 Hz, while `hp` uses the BOLD-matched 100 s high-pass. The final number
+is the percentage of the **combined** motion and tissue OLS fit subtracted.
+The runner preserves voxel means and leaves voxels outside the eligible mask
+unchanged. It uses no recorded physiological waveform.
+
+Select any named configuration with `--preset`. The previous default is
+`joint2-bp-50` (N0). Both historical comparison drivers explicitly retain N0.
+The earlier N1 analysis selected different settings across mice. The five
+fixed candidates below remove that selection step.
+
+`--components` and `--subtraction-fraction` override individual values.
+`--ridge` and `--tissue-source sfrgr` change the fitted model. The separate
+`--separate-tissues` mode uses one PC per tissue, high-passed motion and 50%
+subtraction by default and cannot be combined with `--preset`. Check each
+`regression_qc.json` for the effective preset (`custom` if no preset matches),
+filter and fitted settings. See [processed inputs](#existing-processed-mouse-data)
+for required files.
+
+## Matched SUSAN results and limitations
+
+All five fixed candidates used the same Linux 2D SUSAN baseline for 64 acquisitions
+from 59 mice (TR 1.42 s). Pearson correlations use all retained frames after
+discarding five volumes. We averaged scans within mouse and then across mice.
+Changes are relative to the baseline group means. Contrast is S1–S1 minus
+left S1–right ACA.
+
+| Model | S1–S1 r | S1–ACA r | Contrast | Change S1–S1 / S1–ACA | Both targets / 45 | Negative ACA / 59 |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline | 0.3840 | 0.1957 | 0.1883 | — | — | 9 |
+| `joint1-bp-75` | 0.3484 | 0.1219 | 0.2265 | -9.3% / -37.7% | 9 | 8 |
+| `joint1-bp-100` | 0.3346 | 0.0992 | 0.2355 | -12.8% / -49.3% | 7 | 12 |
+| `joint1-hp-75` | 0.3509 | 0.1297 | 0.2213 | -8.6% / -33.7% | 8 | 10 |
+| `joint2-hp-50` | 0.3583 | 0.1467 | 0.2116 | -6.7% / -25.0% | 7 | 12 |
+| `joint3-bp-50` | 0.3409 | 0.1340 | 0.2070 | -11.2% / -31.5% | 6 | 13 |
+| `joint2-bp-50` (N0) | 0.3536 | 0.1431 | 0.2105 | -7.9% / -26.9% | 8 | 12 |
+
+The exploratory targets allow ≤20% bilateral S1 loss and require ≥40% ACA
+reduction with nonnegative final ACA. Only 45 mice had positive baseline
+correlations for both measures. Among the five candidates, the default had
+the most individual successes and fewest negative ACA values. Its pooled
+37.7% ACA reduction fell short of 40%. Only `joint1-bp-100` met both targets
+on pooled means. It also removed more bilateral S1 signal.
+
+**Change by acquired frame count** (S1–S1 / S1–ACA), with scans and mice in
+each group. Some mice contributed to multiple groups.
+
+| Preset | 105 (47 scans, 45 mice) | 355 (14 scans, 14 mice) | 500 (3 scans, 3 mice) |
+|---|---:|---:|---:|
+| `joint1-bp-75` | -2.5% / -23.2% | -20.9% / -60.6% | -50.2% / -66.1% |
+| `joint1-bp-100` | -3.4% / -28.3% | -30.7% / -83.1% | -57.7% / -81.3% |
+| `joint1-hp-75` | -1.9% / -16.1% | -19.4% / -62.2% | -51.8% / -66.1% |
+| `joint2-hp-50` | -2.9% / -17.8% | -11.0% / -35.7% | -33.2% / -39.9% |
+| `joint3-bp-50` | -6.0% / -24.2% | -20.2% / -42.3% | -32.3% / -42.8% |
+
+**No fixed candidate met both targets across all durations.** At 105 frames
+ACA reduction was insufficient. At 355 frames only `joint1-hp-75` passed.
+At 500 frames all candidates lost over 30% of bilateral S1. With only three
+mice in that group, duration and cohort effects are hard to separate.
+
+The same cohort informed candidate selection, so these estimates need
+independent validation. Specificity is a proxy. Lower ACA correlation alone
+cannot establish neural signal preservation or physiological noise removal.
+Check registration, tissue masks and negative correlations on new data.
+Keep smoothing identical across arms. A median-filter fallback changes the
+baseline and makes cross-platform comparisons unreliable. The masked QC
+correlations omit 30 s at each edge and differ from the all-frame report.
+
 ## Matched stock batch and exploratory mouse comparison
 
 Use this path when testing the exact open-dev batch implementation. The older
@@ -43,7 +146,7 @@ the repository, pass --bin /path/to/AIDAmri/bin to both processing scripts.
 Mouse_Comparison.py writes derivatives separately from batch results.
 The aligned arm replaces only motion rows in copies of the stock tables,
 then calls AIDAmri regress.startRegression with its existing settings.
-The original nuisance arm retains all defaults. The separate-tissues option
+The original nuisance arm uses `joint2-bp-50`. The separate-tissues option
 uses one standardized PC per tissue and motion high-passed like BOLD.
 Subject hashing gives 12 tuning and 12 distinct evaluation animals. Each set
 contains six scans at each tested duration. The grid minimizes mean absolute
@@ -52,7 +155,7 @@ The fallback is 25% subtraction. Tuning stores full-fit images for linear
 interpolation. Evaluation stores whole volumes at the selected fraction.
 The single-run equivalent is Run_Mouse_Regression.py with --separate-tissues
 and --subtraction-fraction set to the selected value. These are exploratory
-variants. The main open-dev workflow and nuisance defaults are unchanged.
+variants. The main open-dev workflow is unchanged.
 
 Open report.html together with its adjacent folders. scores.csv contains
 per-run scores and relative paths. Rebuild plots with Matched_Report.py on
@@ -101,5 +204,5 @@ The report uses all retained frames. Mean slope is the paired change in Pearson 
 
 * The reduced Allen map `lib/annoVolume+2000_rsfMRI.nii.gz` becomes *Bet_AnnoSplit_parental. Barrel-field S1 labels are 329 and 2329. Right ACA is 2031. White matter includes corpus callosum (776, 2776) and corticospinal tract (784, 2784).
 * The reduced map lacks ventricular labels. The detailed `lib/ARA_annotationR+2000.nii.gz` becomes *Bet_AnnoSplit. Ventricular labels 81, 129, 145 and their +2000 counterparts are accepted for CSF only where the reduced map is zero. Ventricular voxels are excluded from WM. Inspect wm_used and csf_used for partial volume and misregistration.
-* Both branches drop five frames, omit slice timing correction, and use stock SUSAN smoothing and a 100 s high-pass. The nuisance model uses two combined WM/CSF principal components from pre-smoothing RGRthres with matching high-pass, plus slice-wise Rz, Tx and Ty (0.01–0.20 Hz). It subtracts half the ordinary least squares fit and preserves the voxel mean. Voxels outside the eligible brain mask are unchanged. The diagnostic correlations in regression_qc.json omit 30 s at each edge and use the mask. Use report.html for all-frame atlas comparisons.
+* Both branches drop five frames, omit slice timing correction, and use stock SUSAN smoothing and a 100 s high-pass. The historical pilot uses `joint2-bp-50`. Use report.html for all-frame atlas comparisons.
 * Recorded physiology uses the existing getSingleRegTable and regress model. FSL removes columns 1, 2, 7, 9, 11, 12 and 13 (respiration, its derivative, Rz, Ty and polynomial drift). Cardiac regressors enter the design but are not selected for removal. The legacy motion table starts at row zero while BOLD and triggers skip five volumes. This is a comparison with that implementation, not a ground truth. Inspect waveform quality, seed coverage and registration. Loss of both correlations can indicate signal loss.

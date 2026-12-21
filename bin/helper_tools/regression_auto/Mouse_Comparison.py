@@ -157,7 +157,7 @@ def process(root, lib, r, role, amount=None):
     if amount is None:
         out = dest / "nuisance"
         if not out.exists():
-            nuisance.run_scan(base, out, 2, 0.0)
+            nuisance.run_scan(base, out, preset="joint2-bp-50")
         files["nuisance"] = one(out, "*bold.nii.gz")
         if role in ("tuning", "evaluation"):
             out = dest / "aligned"

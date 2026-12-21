@@ -249,7 +249,7 @@ def run_scan(root, subject):
             with stage(func) as work:
                 process(work, moco, registration, epi, func == recorded)
     if not corrected.exists():
-        nuisance(baseline, corrected, 2, 0.0)
+        nuisance(baseline, corrected, preset="joint2-bp-50")
     return dict(
         subject=subject,
         session="ses-1",
