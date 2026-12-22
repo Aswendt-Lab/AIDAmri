@@ -1,138 +1,154 @@
-"""
-Created on 10/08/2017
+"""Generate one slice-specific FSL design per EPI slice.
 
-@author: Niklas Pallast
-Neuroimaging & Neuroengineering
-Department of Neurology
-University Hospital Cologne
-
-latest Update: Julian Cramer
+Original implementation by Niklas Pallast, University Hospital Cologne.
 """
 
+import argparse
+import json
+from pathlib import Path
+import re
+import sys
 
-import sys,os
 import numpy as np
-import glob
-import shutil
-import parReader
+
 import i32Reader
 
-
-def findData(path,addon):
-    reg_list = []
-    fileALL = glob.iglob(path+'/'+addon, recursive=True)
-    for filename in fileALL:
-        reg_list.append(filename)
-    return reg_list
-
-def getRegrTable(file_name,physio_Folder,parPath_folder):
-    # proof par Folder
-    par_Path = os.path.join(file_name,'rs-fMRI_mcf')
-    if not os.path.exists(par_Path):
-        sys.exit("Error: %s is not an existing directory or file." % (par_Path,))
-
-    #  get par folder info
-    par_folder_path = parPath_folder
-
-    # get par-Folder content
-    cur_contentOfPar = findData(par_folder_path, '*.par')
-    numberOfSlices = len(cur_contentOfPar)
-
-    # read the first par Table to get the real number of Repition
-    cur_par_file_path = cur_contentOfPar[0]
-    parTestTable = parReader.getPar(cur_par_file_path)
-    # delete the first five measurements
-    numberOfAllRepitionsParTable = len(parTestTable) - 5
-
-    # proof i32 Folder
-    i32_Path =  os.path.join(file_name,'rawMonData')
-    if not os.path.exists(i32_Path):
-        sys.exit("Error: %s is not an existing directory or file." % (i32_Path,))
-
-    if not physio_Folder:
-        physio_Folder= os.path.abspath(os.path.join(os.getcwd(), os.pardir,os.pardir))+'/lib/physio%s.i32'%str(numberOfAllRepitionsParTable)
-
-    # generate target Folder
-
-    target_folder = os.path.join(file_name, 'txtRegrPython')
-    if os.path.exists(target_folder):
-       shutil.rmtree(target_folder)
-
-    os.mkdir(target_folder)
-
-    # get all file entries and compare the length
-    #listofPar_names = findData(par_Path,'*mcf.mat')
-
-    #if not  len(listofPar_names) == len(listofI32_names):
-    #   print('\x1b[00;37;43m' + 'Some Data of I32 have no corresponding par data!' + '\x1b[0m')
-
-    headlineStr = ['#Resp. BLC(1)','Resp. Deriv.(2)','Card. BLC(3)',
-                  'Card. Deriv.(4)','RotX(5)','RotY(6)','RotZ(7)',
-                  'dX(8)','dY(9)','dZ(10)','1st Order Drift(11)',
-                  '2nd Order Drift(12)','3rd Order Drift(13)']
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from common.fmri_physio import DEFAULT_MODEL, DISCARD, MODEL_HELP, MODELS, REMOVE
 
 
-    # get i32 - Data
-    trigger,i32Table = i32Reader.getI32(physio_Folder,numberOfSlices,numberOfAllRepitionsParTable)
-    numberOfAllRepitionsI32 = len(trigger)/numberOfSlices
-    #print(numberOfAllRepitionsI32)
+def acquisition_indices(metadata, slices):
+    """Map image slices to trigger positions, accepting both converter conventions."""
+    order = np.asarray(metadata.get("ObjOrderList", range(slices)))
+    if order.shape != (slices,) or order.dtype.kind not in "iu":
+        raise ValueError("Expected one integer per slice in ObjOrderList")
+    if np.array_equal(np.sort(order), np.arange(1, slices + 1)):
+        order = order - 1
+    if not np.array_equal(np.sort(order), np.arange(slices)):
+        raise ValueError("ObjOrderList must be a permutation of the slices")
+    indices = np.argsort(order)
+    return indices[::-1] if metadata.get("ReverseSliceOrder", False) else indices
 
-    # generate drifts
-    driftTable = np.zeros([numberOfAllRepitionsParTable,3])
-    x = np.linspace(-1,1,numberOfAllRepitionsParTable)
-    driftTable[:,0] = x
-    driftTable[:,1] = x**2
-    driftTable[:,2] = x**3
-    tempRgrName = os.path.basename(physio_Folder).split('.')[0]
-    for j in range(len(cur_contentOfPar)):
-        cur_slc = int(cur_contentOfPar[j][-15:-11])
-        rgr_folder_name = tempRgrName + '_mcf_slice_' + cur_contentOfPar[j][-15:-11] + '.txt'
-        rgr_folder_path = os.path.join(target_folder,rgr_folder_name)
 
-        # get par - Data
-        cur_par_file_path = cur_contentOfPar[j]
-        parTable = parReader.getPar(cur_par_file_path)
+def getRegrTable(
+    file_name,
+    physio_Folder,
+    parPath_folder,
+    physio_model=DEFAULT_MODEL,
+    metadata=None,
+    expected_shape=None,
+):
+    """Pair retained triggers with the MCFLIRT row of the same volume."""
+    if physio_model not in MODELS:
+        raise ValueError(f"Unknown physiology model {physio_model}")
+    motion = {}
+    for path in Path(parPath_folder).glob("*.par"):
+        if path.name.startswith("._"):
+            continue
+        match = re.search(r"(\d{4})\.nii(?:\.gz)?\.par$", path.name)
+        if not match or int(match[1]) in motion:
+            raise ValueError(f"Unexpected or duplicate motion file {path}")
+        motion[int(match[1])] = np.loadtxt(path, ndmin=2)
 
-        # get I32 entries for cur_slc
-        cur_slc_i32entries = i32Table[trigger[cur_slc::numberOfSlices]]
+    slices = len(motion)
+    if not slices or set(motion) != set(range(slices)):
+        raise ValueError("Expected consecutive MCFLIRT slices starting at zero")
+    frames = len(motion[0])
+    if expected_shape is not None and tuple(expected_shape) != (slices, frames):
+        raise ValueError("Motion files do not match EPI slice and volume counts")
+    if frames <= DISCARD or any(
+        p.shape != (frames, 6) or not np.isfinite(p).all() for p in motion.values()
+    ):
+        raise ValueError("Expected six finite MCFLIRT parameters per acquired volume")
 
-        # merge i32Table, parTable and driftTable
-        fid = open(rgr_folder_path,'w')
-        fid.write('%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n'
-                  % (headlineStr[0],headlineStr[1],headlineStr[2],headlineStr[3],headlineStr[4],
-                     headlineStr[5],headlineStr[6],headlineStr[7],headlineStr[8],headlineStr[9]
-                     ,headlineStr[10],headlineStr[11],headlineStr[12]))
+    n = frames - DISCARD
+    start = 0 if physio_model == "legacy" else DISCARD
+    indices = np.arange(slices)
+    if physio_model in ("respiration", "full"):
+        indices = acquisition_indices(metadata or {}, slices)
+    trigger, waves = i32Reader.getI32(str(physio_Folder), slices, n)
+    if len(trigger) != n * slices or waves.shape[1] != 4:
+        raise ValueError("I32 trigger or channel count does not match retained EPI")
+    sampled = waves[trigger].reshape(n, slices, 4)
+    t = np.linspace(-1, 1, n)
+    drift = np.column_stack((t, t**2, t**3))
+    names = [
+        "Resp. BLC",
+        "Resp. Deriv.",
+        "Card. BLC",
+        "Card. Deriv.",
+        "RotX",
+        "RotY",
+        "RotZ",
+        "dX",
+        "dY",
+        "dZ",
+        "1st Order Drift",
+        "2nd Order Drift",
+        "3rd Order Drift",
+    ]
+    if physio_model == "respiration":
+        names = names[:2] + names[6:9] + names[10:]
+    header = "\t".join(f"{name}({i})" for i, name in enumerate(names, 1))
+    designs = []
+    for z, acquisition in enumerate(indices):
+        phys = sampled[:, acquisition]
+        par = motion[z][start : start + n]
+        if physio_model == "respiration":
+            phys, par = phys[:, :2], par[:, 2:5]
+        table = np.column_stack((phys, par, drift))
+        if not np.isfinite(table).all():
+            raise ValueError(f"Nonfinite physiology design for slice {z}")
+        designs.append(table)
 
-        for repIndex in range(numberOfAllRepitionsParTable):
-            fid.write('%f\t%f\t%f\t%f\t%f\t%f\t%f\t%f\t%f\t%f\t%f\t%f\t%f\n'
-                      % (cur_slc_i32entries[repIndex,0],cur_slc_i32entries[repIndex,1],
-                         cur_slc_i32entries[repIndex,2],cur_slc_i32entries[repIndex,3],
-                         parTable[repIndex,0],parTable[repIndex,1],parTable[repIndex,2],
-                         parTable[repIndex,3],parTable[repIndex,4],parTable[repIndex,5],
-                         driftTable[repIndex,0],driftTable[repIndex,1],driftTable[repIndex,2]))
-        fid.close()
+    target = Path(file_name) / "txtRegrPython"
+    target.mkdir(exist_ok=True)
+    for old in target.glob("*_mcf_slice_*.txt"):
+        old.unlink()
+    stem = Path(physio_Folder).name.split(".")[0]
+    for z, table in enumerate(designs):
+        np.savetxt(
+            target / f"{stem}_mcf_slice_{z:04}.txt",
+            table,
+            fmt="%.6f",
+            delimiter="\t",
+            header=header,
+            comments="#",
+        )
+    info = dict(
+        model=physio_model,
+        motion_start_row=start,
+        retained_volumes=n,
+        acquisition_indices=indices.tolist(),
+        columns=names,
+        remove_columns=REMOVE[physio_model],
+    )
+    (target / "physio_model.json").write_text(json.dumps(info, indent=2) + "\n")
+    print(
+        f"Physiology model {physio_model}, motion rows [{start}:{start + n}], {slices} slices"
+    )
     return 0
 
+
 if __name__ == "__main__":
-
-
-    import argparse
-    parser = argparse.ArgumentParser(description='Generate Regression Table out of par and I32')
-
-    requiredNamed = parser.add_argument_group('required named arguments')
-    requiredNamed.add_argument('-i','--input', help='Path to input data',required=True)
-    requiredNamed.add_argument('-p', '--physio_Folder', help='Path to the Physio folder', required=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "-i", "--input", type=Path, required=True, help="Functional directory"
+    )
+    parser.add_argument("-p", "--physio_Folder", required=True, help="Matched I32 file")
+    parser.add_argument("--motion-dir", type=Path, help="MCFLIRT .mat directory")
+    parser.add_argument(
+        "--metadata", type=Path, help="EPI JSON sidecar for slice order"
+    )
+    parser.add_argument(
+        "--physio-model", choices=MODELS, default=DEFAULT_MODEL, help=MODEL_HELP
+    )
     args = parser.parse_args()
-
-
-    if args.input is not None and args.input is not None:
-        input = args.input
-    if not os.path.exists(input):
-        sys.exit("Error: '%s' is not an existing directory or file %s is not in directory." % (input, args.file,))
-
-    if args.physio_Folder is not None and args.physio_Folder is not None:
-        physio_Folder = args.physio_Folder
-    if not os.path.exists(physio_Folder):
-        sys.exit("Error: '%s' is not an existing directory or file %s is not in directory." % (physio_Folder, args.file,))
-
-    result = getRegrTable(input,physio_Folder)
+    folder = args.motion_dir
+    if folder is None:
+        matches = list((args.input / "rs-fMRI_mcf").glob("*.mat"))
+        if len(matches) != 1:
+            parser.error("Specify --motion-dir for this acquisition")
+        folder = matches[0]
+    meta = json.loads(args.metadata.read_text()) if args.metadata else {}
+    getRegrTable(args.input, args.physio_Folder, folder, args.physio_model, meta)

@@ -25,6 +25,7 @@ from pathlib import Path
 #makes sure to import bet.py
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir)))
 from common.bet import applyBET, skip_bet_function
+from common.fmri_physio import DEFAULT_MODEL, MODEL_HELP, MODELS
 from common.artifact_manifest import start_output_tracking
 from common.script_logging import setup_script_logging
 from common.fmri_metadata import DEFAULT_TR_SECONDS, positive_tr, read_fmri_metadata, resolve_tr
@@ -183,7 +184,7 @@ def copyRawPhysioData(file_name,i32_Path,metadata=None):
     conditions = [sub_name , studyName]
     for file in glob.iglob(os.path.join(physioPath, "**", "*" + scanid), recursive=True):
         filename = os.path.basename(file)
-        if all(condition in filename for condition in conditions):
+        if not filename.startswith("._") and all(condition in filename for condition in conditions):
             relatedPhysioData.append(file)
 
     if len(relatedPhysioData)>1:
@@ -217,6 +218,7 @@ def startProcess(
     gradient=0.1,
     center=None,
     metadata=None,
+    physio_model=DEFAULT_MODEL,
 ):
     # generate folder for images
     origin_Path = os.path.dirname(Rawfile_name)
@@ -279,9 +281,13 @@ def startProcess(
 
     # get Regression Values
     if len(relatedPhysioFolder) != 0:
-        getSingleRegTable.getRegrTable(os.path.dirname(Rawfile_name),relatedPhysioFolder,par_Path)
+        getSingleRegTable.getRegrTable(
+            origin_Path, relatedPhysioFolder, par_Path, physio_model=physio_model,
+            metadata=metadata if metadata is not None else read_fmri_metadata(Rawfile_name),
+            expected_shape=nii.load(mcfFile_name).shape[2:],
+        )
     else:
-        print("Error: Processing not possible, because either there is no folder called Physio or the related physio data for the scan is missing there.")
+        print("No matched I32 recording. Continuing without physiology regression.")
 
     return mcfFile_name
 
@@ -308,6 +314,7 @@ def main(argv=None):
     parser.add_argument('--bet-gradient', type=float, default=0.1, help='BET horizontal gradient')
     parser.add_argument('-ctr', '--center', nargs=3, type=float, default=None, help='BET center as x y z')
 
+    parser.add_argument("--physio-model", choices=MODELS, default=DEFAULT_MODEL, help=MODEL_HELP)
     args = parser.parse_args(argv)
 
     stc = args.slicetimecorrection
@@ -338,8 +345,12 @@ def main(argv=None):
         radius=args.bet_radius,
         gradient=args.bet_gradient,
         center=args.center,
-        metadata=metadata
+        metadata=metadata,
+        physio_model=args.physio_model,
     )
+    # startProcess recreates rawMonData for this scan. Ignore leftover designs
+    # when rerunning a previously recorded scan without a matching waveform.
+    use_physio = any((Path(input_file).parent / "rawMonData").glob("*.I32"))
 
     
     # if stc is activated find parameters
@@ -368,7 +379,8 @@ def main(argv=None):
             frac=args.bet_frac,
             radius=args.bet_radius,
             gradient=args.bet_gradient,
-            center=args.center
+            center=args.center,
+            use_physio=use_physio,
         )
 
         # delete temp txt files
@@ -387,7 +399,8 @@ def main(argv=None):
             frac=args.bet_frac,
             radius=args.bet_radius,
             gradient=args.bet_gradient,
-            center=args.center
+            center=args.center,
+            use_physio=use_physio,
         )
         print(f"sfrgr_file {sfrgr_file}")
 

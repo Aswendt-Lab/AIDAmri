@@ -166,7 +166,7 @@ def design(func, meta, shape):
     files = sorted(par.glob("*.par"))
     for path in files:
         np.savetxt(path, np.loadtxt(path), delimiter="  ", fmt="%.12g")
-    getSingleRegTable.getRegrTable(str(func), recording, str(par))
+    getSingleRegTable.getRegrTable(str(func), recording, str(par), physio_model="legacy")
     tables = sorted((func / "txtRegrPython").glob("*.txt"))
     if len(tables) != slices:
         raise ValueError("Incomplete design")

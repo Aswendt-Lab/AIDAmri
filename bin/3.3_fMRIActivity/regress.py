@@ -9,6 +9,8 @@ University Hospital Cologne
 latest Update: Julian Cramer
 """
 
+import json
+from pathlib import Path
 import sys,os
 import nibabel as nii
 import numpy as np
@@ -17,6 +19,7 @@ import glob
 import shutil
 #makes sure to import bet.py
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir)))
+from common.fmri_physio import DISCARD, REMOVE
 from common.bet import applyBET, skip_bet_function
 
 
@@ -68,7 +71,7 @@ def delete5Slides(input_file,regr_Path):
     fslPath = scaleBy10(input_file, inv=False)
     # delete 5 slides
     output_file = os.path.join(os.path.dirname(input_file), os.path.basename(input_file).split('.')[0]) + '_f.nii.gz'
-    myROI = fsl.ExtractROI(in_file=fslPath, roi_file=output_file, t_min=5, t_size=-1)
+    myROI = fsl.ExtractROI(in_file=fslPath, roi_file=output_file, t_min=DISCARD, t_size=-1)
     print(myROI.cmdline)
     myROI.run()
     os.remove(fslPath)
@@ -76,18 +79,33 @@ def delete5Slides(input_file,regr_Path):
     output_file = scaleBy10(output_file, inv=True)
     return output_file
 
-def fsl_RegrSliceWise(input_file,txtregr_Path,regr_Path):
+def removal_columns(directory, files, shape):
+    """Use the generation-time model. Historical unmarked designs had 13 columns."""
+    marker = Path(directory) / "physio_model.json"
+    model = json.loads(marker.read_text())["model"] if marker.exists() else "legacy"
+    if model not in REMOVE:
+        raise ValueError(f"Unknown recorded physiology model {model}")
+    width = 8 if model == "respiration" else 13
+    slices, frames = shape
+    if len(files) != slices:
+        raise ValueError("Physiology slice count differs from BOLD")
+    for path in files:
+        design = np.loadtxt(path, ndmin=2)
+        if design.shape != (frames, width) or not np.isfinite(design).all():
+            raise ValueError(f"Invalid {model} design {path}. Expected {frames} x {width}")
+    columns = list(REMOVE[model])
+    print(f"Physiology model {model}, removing FSL columns {columns}")
+    return columns
+
+
+def fsl_RegrSliceWise(input_file,txtregr_Path,regr_Path,use_physio=True):
     # scale Nifti data by factor 10
     dataName = os.path.basename(input_file).split('.')[0]
     
     aidamri_dir = os.getcwd()
     temp_dir = os.path.join(os.path.dirname(input_file), "temp")
     
-    os.chdir(temp_dir)
-    
-
-    # proof  data existence
-    regrTextFiles = findRegData(txtregr_Path)
+    regrTextFiles = findRegData(txtregr_Path) if use_physio else []
     if len(regrTextFiles) == 0:
         print('No regression with physio data!')
         output_file = os.path.join(regr_Path,
@@ -96,6 +114,8 @@ def fsl_RegrSliceWise(input_file,txtregr_Path,regr_Path):
         return output_file
 
 
+    columns = removal_columns(txtregr_Path, regrTextFiles, nii.load(input_file).shape[2:])
+    os.chdir(temp_dir)
     fslPath = scaleBy10(input_file, inv=False)
     # split input_file in slices
     mySplit = fsl.Split(in_file=fslPath, dimension='z', out_base_name=dataName)
@@ -119,9 +139,8 @@ def fsl_RegrSliceWise(input_file,txtregr_Path,regr_Path):
     for i in range(len(sliceFiles)):
         slc = sliceFiles[i]
         regr = regrTextFiles[i]
-        # only take the columns [1,2,7,9,11,12,13] of the reg-.txt Files
         output_file = os.path.join(regr_Path, os.path.basename(slc))
-        myRegr = fsl.FilterRegressor(in_file=slc,design_file=regr,out_file=output_file,filter_columns=[1,2,7,9,11,12,13])
+        myRegr = fsl.FilterRegressor(in_file=slc,design_file=regr,out_file=output_file,filter_columns=columns)
         print(myRegr.cmdline)
         myRegr.run()
         os.remove(slc)
@@ -224,7 +243,7 @@ def filterFSL(input_file,highpass,tempMean):
 def startRegression(input_File, FWHM=3.0, cutOff_sec=100.0, TR=1.0, stc=False,
                     slice_order=None, costum_timings=None,
                     bet_method="bet", frac=0.35, radius=45,
-                    gradient=0.1, center=None):
+                    gradient=0.1, center=None, use_physio=True):
     # generate folder regr images
     
     origin_Path = os.path.dirname(os.path.dirname(input_File))
@@ -247,7 +266,7 @@ def startRegression(input_File, FWHM=3.0, cutOff_sec=100.0, TR=1.0, stc=False,
     txtregr_Path = os.path.join(origin_Path, 'txtRegrPython')
 
     # slive wise regression with physio data
-    regr_FileReal = fsl_RegrSliceWise(input_File5Sub, txtregr_Path, regr_Path)
+    regr_FileReal = fsl_RegrSliceWise(input_File5Sub, txtregr_Path, regr_Path, use_physio)
 
     # get mean
     meanRegr_File = getMean(regr_FileReal,'mean2')

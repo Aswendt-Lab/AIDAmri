@@ -80,6 +80,8 @@ def batch(bin_dir, root, arm, kind, cores):
         "-c",
         str(cores),
     ]
+    if kind == "func":
+        cmd.extend(["--func-physio-model", "legacy"])
     print(time.ctime(), root, arm, kind, flush=True)
     with (root / (arm + "_" + kind + ".log")).open("w") as f:
         print(cmd, file=f, flush=True)

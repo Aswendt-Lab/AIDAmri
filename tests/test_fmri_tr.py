@@ -111,10 +111,13 @@ class ProcessingTRTests(unittest.TestCase):
         with patch.dict(sys.modules, dependencies):
             spec.loader.exec_module(self.module)
 
-    def run_cli(self, metadata, options):
+    def run_cli(self, metadata, options, recorded=False):
         with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
             image = Path(folder) / "scan.nii.gz"
             image.touch()
+            if recorded:
+                (image.parent / "rawMonData").mkdir()
+                (image.parent / "rawMonData" / "example.I32").touch()
             if metadata is not None:
                 contents = metadata if isinstance(metadata, str) else json.dumps(metadata)
                 (Path(folder) / "scan.json").write_text(contents)
@@ -129,7 +132,16 @@ class ProcessingTRTests(unittest.TestCase):
                 self.module.startProcess.assert_not_called()
                 raise
             self.module.startProcess.assert_called_once()
+            self.process_kwargs = self.module.startProcess.call_args.kwargs
             return self.module.regress.startRegression.call_args.args
+
+    def test_physio_model_and_recording_detection(self):
+        for options, model in (([], "respiration"), (["--physio-model", "full"], "full")):
+            for recorded in (True, False):
+                self.run_cli({}, options, recorded=recorded)
+                self.assertEqual(self.process_kwargs["physio_model"], model)
+                call = self.module.regress.startRegression.call_args
+                self.assertEqual(call.kwargs["use_physio"], recorded)
 
     def test_cli_aliases_override_json_in_regression(self):
         for alias in ("--tr", "--TR", "-t"):
@@ -173,11 +185,12 @@ class BatchTRTests(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as folder:
                 (Path(folder) / "test_EPI.nii.gz").touch()
-                for cfg in ({}, {"func_tr": 2.0}):
+                for cfg in ({}, {"func_tr": 2.0}, {"func_physio_model": "legacy"}):
                     with patch.object(batchProc, "run_subprocess", return_value=0) as run:
                         batchProc.executeScripts(folder, "func", "process", cfg)
                     command = run.call_args.args[0]
                     self.assertEqual("--tr 2.0" in command, "func_tr" in cfg)
+                    self.assertEqual("--physio-model legacy" in command, "func_physio_model" in cfg)
         finally:
             os.chdir(original_cwd)
 

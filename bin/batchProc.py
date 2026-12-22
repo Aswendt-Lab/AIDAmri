@@ -37,6 +37,7 @@ import shutil
 from common.artifact_manifest import OutputTracker
 from common.script_logging import build_script_log_path
 from common.fmri_metadata import positive_tr
+from common.fmri_physio import DEFAULT_MODEL, MODEL_HELP, MODELS
 
 FATAL_LIP_HEADER_EXIT_CODE = 86
 REPORT_TIMEZONE = ZoneInfo("Europe/Berlin")
@@ -352,6 +353,8 @@ def executeScripts(currentPath_wData, dataFormat, step, cfg):
                         command += f' --tr {positive_tr(cfg["func_tr"])}'
                     if cfg.get("func_bet") is not None:
                         command += f' --bet {cfg["func_bet"]}'
+                    if cfg.get("func_physio_model") is not None:
+                        command += f' --physio-model {_quote(cfg["func_physio_model"])}'
                     if cfg.get("func_stc") is True:
                         command += ' -stc'
                     if cfg.get("func_frac") is not None:
@@ -646,6 +649,7 @@ CLI_DEFAULT_DESCRIPTIONS = {
     "exemptionlist": "no exemptionlist",
     "cpu_percent": "use cpu_cores",
     "func_atlas_mask_t2": "disabled",
+    "func_physio_model": DEFAULT_MODEL,
     "func_tr": "JSON RepetitionTime, otherwise 1.42 s",
 }
 
@@ -1252,6 +1256,7 @@ if __name__ == "__main__":
     # fMRI OPTIONS
     # ============================================================
     func = parser.add_argument_group("fMRI options")
+    func.add_argument("--func-physio-model", choices=MODELS, default=DEFAULT_MODEL, help=MODEL_HELP)
     func.add_argument(
         "--func-tr", type=positive_tr,
         help="fMRI TR in seconds; priority: --func-tr > JSON RepetitionTime > fallback 1.42 s"
