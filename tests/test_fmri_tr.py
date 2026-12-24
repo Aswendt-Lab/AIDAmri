@@ -129,7 +129,10 @@ class ProcessingTRTests(unittest.TestCase):
             try:
                 self.module.main(["-i", str(image), *options])
             except SystemExit:
-                self.module.startProcess.assert_not_called()
+                if "--regression" in options and "physio" in options and not recorded:
+                    self.module.regress.startRegression.assert_not_called()
+                else:
+                    self.module.startProcess.assert_not_called()
                 raise
             self.module.startProcess.assert_called_once()
             self.process_kwargs = self.module.startProcess.call_args.kwargs
@@ -142,6 +145,31 @@ class ProcessingTRTests(unittest.TestCase):
                 self.assertEqual(self.process_kwargs["physio_model"], model)
                 call = self.module.regress.startRegression.call_args
                 self.assertEqual(call.kwargs["use_physio"], recorded)
+
+    def test_automatic_and_explicit_regression(self):
+        for mode, recorded, expected in (
+            ("auto", True, (True, False)), ("auto", False, (False, True)),
+            ("nuisance", True, (False, True)), ("none", True, (False, False)),
+            ("physio", True, (True, False)),
+        ):
+            self.run_cli({}, ["--regression", mode, "--temporal-filter", "bp200"], recorded)
+            self.assertEqual(self.process_kwargs["lookup_physio"], mode in ("auto", "physio"))
+            call = self.module.regress.startRegression.call_args.kwargs
+            self.assertEqual((call["use_physio"], call["nuisance"]), expected)
+            self.assertEqual(call["temporal_mode"], "bp200")
+            self.assertEqual(self.module.fsl_mean_ts.start_fsl_mean_ts.call_args.kwargs["trim_each"], 21)
+
+    def test_required_physio_and_irregular_sampling(self):
+        with self.assertRaisesRegex(SystemExit, "no matched I32"):
+            self.run_cli({}, ["--regression", "physio"])
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.run_cli({"VolumeTiming": [0, 1.42, 3.2]}, [])
+
+    def test_filter_rejected_before_motion(self):
+        for options in (["--tr", "2.5", "--temporal-filter", "bp200"],
+                        ["--regression", "nuisance", "--temporal-filter", "historical"]):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self.run_cli({}, options)
 
     def test_cli_aliases_override_json_in_regression(self):
         for alias in ("--tr", "--TR", "-t"):
@@ -185,10 +213,13 @@ class BatchTRTests(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as folder:
                 (Path(folder) / "test_EPI.nii.gz").touch()
-                for cfg in ({}, {"func_tr": 2.0}, {"func_physio_model": "legacy"}):
+                for cfg in ({}, {"func_tr": 2.0}, {"func_physio_model": "legacy"},
+                            {"func_regression": "nuisance", "func_temporal_filter": "bp100"}):
                     with patch.object(batchProc, "run_subprocess", return_value=0) as run:
                         batchProc.executeScripts(folder, "func", "process", cfg)
                     command = run.call_args.args[0]
+                    self.assertEqual("--regression nuisance" in command, "func_regression" in cfg)
+                    self.assertEqual("--temporal-filter bp100" in command, "func_temporal_filter" in cfg)
                     self.assertEqual("--tr 2.0" in command, "func_tr" in cfg)
                     self.assertEqual("--physio-model legacy" in command, "func_physio_model" in cfg)
         finally:

@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 REPORT_TIMEZONE = ZoneInfo("Europe/Berlin")
 
-def start_fsl_mean_ts(sPathData,sPathMask,labelNames,postTxt):
+def start_fsl_mean_ts(sPathData,sPathMask,labelNames,postTxt, *, trim_each=0):
     # input data
 
     # Read 4D data file (NIfTI )
@@ -65,6 +65,11 @@ def start_fsl_mean_ts(sPathData,sPathMask,labelNames,postTxt):
     if data_shape[:3] != mask_shape[:3]:
         sys.exit("Error: data %s and mask %s are not the same shape." % (str(data_shape[:3]), str(mask_shape[:3])))
 
+    if trim_each:
+        if trim_each < 0 or data_shape[3] <= 2 * trim_each + 5:
+            raise ValueError("Insufficient frames for edge trimming")
+        data = data[..., trim_each:-trim_each]
+        data_shape = data.shape
     m = np.zeros((mask_shape[3], data_shape[3]), dtype=np.float32)
     for k in range(mask_shape[3]):
         msk = np.array(mask[:, :, :, k]) > 0
@@ -72,8 +77,8 @@ def start_fsl_mean_ts(sPathData,sPathMask,labelNames,postTxt):
         if maskedData.size > 0:
             m[k] = np.mean(data[msk, :], 0)
 
-    fileNames = open(labelNames, 'r');
-    lines = fileNames.readlines()
+    with open(labelNames) as fileNames:
+        lines = fileNames.readlines()
     mT = np.transpose(m)
     np.savetxt(sPathOut, mT, fmt='%.4f', delimiter=' ')
     matPathOut = os.path.join(os.path.dirname(sPathOut), os.path.basename(sPathOut) + '.mat')

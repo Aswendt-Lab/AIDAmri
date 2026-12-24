@@ -77,3 +77,54 @@ class MousePresets(unittest.TestCase):
         self.assertEqual(qc["motion_filter"], "hp")
         self.assertEqual(qc["aCompCor_components"], 2)
         self.assertEqual(qc["subtraction_fraction"], 0.5)
+
+    def test_final_bold_lowpass(self):
+        from scipy.signal import butter, filtfilt
+
+        # Include a varying voxel outside the BET mask in the atlas-wide output.
+        path = self.root / "input" / self.relative / "epiBet_mask.nii.gz"
+        mask = np.ones(self.base.shape[:3], dtype=np.int16)
+        mask[-1, -1] = 0
+        nib.save(nib.Nifti1Image(mask, np.eye(4)), path)
+        original, default = self.process("default")
+        qc, filtered = self.process("filtered", "--bold-lowpass-hz", "0.20")
+        self.assertNotIn("bold_lowpass_hz", original)
+        self.assertEqual(qc["bold_lowpass_hz"], 0.2)
+        self.assertEqual(qc["preset"], "joint1-bp-75")
+        for key in ("baseline_correlations", "median_in_sample_voxel_variance_removed"):
+            self.assertEqual(qc[key], original[key])
+        design = self.relative / "nuisance_regressors.tsv"
+        self.assertEqual(
+            (self.root / "default" / design).read_bytes(),
+            (self.root / "filtered" / design).read_bytes(),
+        )
+        b, a = butter(4, 0.20, fs=1 / float(np.float32(1.42)))
+        expected = filtfilt(b, a, default, axis=-1, padlen=15)
+        expected += (default - expected).mean(axis=-1, keepdims=True)
+        np.testing.assert_allclose(filtered, expected, atol=1e-6)
+        np.testing.assert_allclose(filtered.mean(-1), default.mean(-1), atol=1e-7)
+        seeds = filtered.reshape(-1, 100)[:3, 21:-21]
+        self.assertAlmostEqual(
+            qc["denoised_correlations"]["S1_L__S1_R"], np.corrcoef(seeds)[0, 1]
+        )
+
+    def test_lowpass_rejects_nyquist_even_with_hp_motion(self):
+        func = self.root / "input" / self.relative
+        image = nib.Nifti1Image(self.base, np.eye(4))
+        image.header.set_xyzt_units("mm", "sec")
+        image.header.set_zooms((1, 1, 1, 2.5))
+        nib.save(image, func / "regr/epi_mcf_SFRGR.nii.gz")
+        with self.assertRaisesRegex(ValueError, "Nyquist"):
+            regression.run_scan(
+                func, self.root / "bad", preset="joint1-hp-75", bold_lowpass_hz=0.2
+            )
+
+    def test_refuse_second_regression_or_filtered_baseline(self):
+        func = self.root / "input" / self.relative
+        marker = func / "regr" / "processing.json"
+        for model, mode in (("nuisance", "highpass"), ("physio", "highpass"), ("none", "bp200")):
+            marker.write_text(json.dumps({"regression": model, "temporal_filter": mode}))
+            with self.assertRaisesRegex(ValueError, "unregressed"):
+                regression.run_scan(func, self.root / "bad")
+        marker.write_text(json.dumps({"regression": "none", "temporal_filter": "highpass"}))
+        self.process("allowed")

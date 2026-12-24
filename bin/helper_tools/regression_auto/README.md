@@ -2,6 +2,17 @@
 
 **In progress** — Mouse-specific nuisance regression and physiology comparisons are under evaluation.
 
+## Integrated activity stage
+
+[3.3_fMRIActivity](../../3.3_fMRIActivity/README.md) now automatically uses
+nuisance regression without a matching recording. Force it with
+`--func-regression nuisance`. Its default matches the 100 s high-pass across
+BOLD, motion and tissue signals (`joint1-hp-75`). The standalone options
+below retain the original mouse optimization settings. For a fresh standalone
+baseline use `--func-regression none --func-temporal-filter highpass`.
+The helper checks the activity-stage processing marker when present to avoid
+fitting twice. Check the provenance of older unmarked data manually.
+
 ## Try the bundled example
 
 From the repository root, run `python bin/helper_tools/regression_auto/examples/verify.py`
@@ -40,7 +51,7 @@ CSF signals from pre-smoothing RGRthres with a 100 s high-pass. The middle code
 controls only slice-wise motion (Rz, Tx, Ty). `bp` detrends and band-passes at
 0.01–0.20 Hz, while `hp` uses the BOLD-matched 100 s high-pass. The final number
 is the percentage of the **combined** motion and tissue OLS fit subtracted.
-The runner preserves voxel means and leaves voxels outside the eligible mask
+By default, the runner preserves voxel means and leaves voxels outside the eligible mask
 unchanged. It uses no recorded physiological waveform.
 
 Select any named configuration with `--preset`. The previous default is
@@ -55,6 +66,48 @@ subtraction by default and cannot be combined with `--preset`. Check each
 `regression_qc.json` for the effective preset (`custom` if no preset matches),
 filter and fitted settings. See [processed inputs](#existing-processed-mouse-data)
 for required files.
+
+## Optional 0.20 Hz BOLD low-pass
+
+**Off by default.** To reproduce the final filtering step with the default
+`joint1-bp-75` fit, use fresh output directories.
+
+```sh
+helpers=bin/helper_tools/regression_auto
+python "$helpers/Run_Mouse_Regression.py" "$baseline" "$out/joint1-bp-75-lp200" \
+  --bold-lowpass-hz 0.20
+python "$helpers/Run_Specificity_Report_Regression.py" -i "$baseline" \
+  --nuisance-root "$out/joint1-bp-75-lp200" -o "$out/report-75-lp200"
+```
+
+The runner uses the upstream SFRGR high-pass and applies no further high-pass.
+After nuisance subtraction, a fourth-order Butterworth low-pass runs forward
+and backward with 15 frames of odd padding at each end. It preserves voxel
+means and covers the whole volume, including voxels outside the regression
+mask used in full atlas averages. Use finite, uniformly sampled images with
+accurate TR metadata and TR below 2.5 s. Only 0.20 Hz is supported.
+
+The output ends in `_nuisance-regressed_lp200mHz_bold.nii.gz`. The fitted
+regressors and regression-only variance estimate stay unchanged. QC reports
+the filter and computes denoised correlations on the final image. The HTML
+report compares the upstream baseline with the final image, so changes include
+both steps. To include both corrected outputs in the same report, run
+
+```sh
+python "$helpers/Run_Specificity_Report_Regression.py" -i "$baseline" \
+  --nuisance-root "$out/joint1-bp-75" --alternative-root "$out/joint1-bp-75-lp200" \
+  --alternative-name "Final 0.20 Hz low-pass" -o "$out/report-bandwidth"
+```
+
+Compare the two corrected values within each scan to isolate the filter effect.
+
+Across 64 acquisitions from 59 mice, adding the low-pass raised mean S1–S1
+from 0.3484 to 0.3898 and S1–ACA from 0.1219 to 0.1668. Specificity changed
+by −0.0035 (paired 95% bootstrap interval −0.0364 to +0.0285). The higher
+bilateral correlation came with greater temporal autocorrelation and no clear
+specificity gain. The result varied by duration and edge trimming. See the
+[mouse nuisance optimization report](Mouse_Nuisance_Optimization.md) for
+matched baselines, candidate selection, sensitivity analyses and limitations.
 
 ## Matched SUSAN results and limitations
 

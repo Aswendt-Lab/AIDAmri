@@ -20,6 +20,7 @@ import shutil
 #makes sure to import bet.py
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir)))
 from common.fmri_physio import DISCARD, REMOVE
+import matched_regression as matched
 from common.bet import applyBET, skip_bet_function
 
 
@@ -98,7 +99,7 @@ def removal_columns(directory, files, shape):
     return columns
 
 
-def fsl_RegrSliceWise(input_file,txtregr_Path,regr_Path,use_physio=True):
+def fsl_RegrSliceWise(input_file,txtregr_Path,regr_Path,use_physio=True, temporal=None):
     # scale Nifti data by factor 10
     dataName = os.path.basename(input_file).split('.')[0]
     
@@ -106,6 +107,8 @@ def fsl_RegrSliceWise(input_file,txtregr_Path,regr_Path,use_physio=True):
     temp_dir = os.path.join(os.path.dirname(input_file), "temp")
     
     regrTextFiles = findRegData(txtregr_Path) if use_physio else []
+    if use_physio and temporal is not None and not regrTextFiles:
+        raise ValueError("Missing recorded physiology designs")
     if len(regrTextFiles) == 0:
         print('No regression with physio data!')
         output_file = os.path.join(regr_Path,
@@ -115,6 +118,14 @@ def fsl_RegrSliceWise(input_file,txtregr_Path,regr_Path,use_physio=True):
 
 
     columns = removal_columns(txtregr_Path, regrTextFiles, nii.load(input_file).shape[2:])
+    if temporal is not None:
+        matched_dir = Path(regr_Path) / "matched_design"
+        matched_dir.mkdir()
+        drift = np.loadtxt(regrTextFiles[0], ndmin=2).shape[1] - 2
+        columns = [i - int(i > drift) for i in columns if i != drift]
+        (matched_dir / "columns.json").write_text(json.dumps(
+            dict(omitted_original_column=drift, remove_columns=columns), indent=2
+        ) + "\n")
     os.chdir(temp_dir)
     fslPath = scaleBy10(input_file, inv=False)
     # split input_file in slices
@@ -140,9 +151,14 @@ def fsl_RegrSliceWise(input_file,txtregr_Path,regr_Path,use_physio=True):
         slc = sliceFiles[i]
         regr = regrTextFiles[i]
         output_file = os.path.join(regr_Path, os.path.basename(slc))
-        myRegr = fsl.FilterRegressor(in_file=slc,design_file=regr,out_file=output_file,filter_columns=columns)
+        source = slc
+        if temporal is not None:
+            source, regr = matched.prepare_recorded_slice(slc, regr, matched_dir, temporal)
+        myRegr = fsl.FilterRegressor(in_file=source,design_file=regr,out_file=output_file,filter_columns=columns)
         print(myRegr.cmdline)
         myRegr.run()
+        if source != slc:
+            os.remove(source)
         os.remove(slc)
 
 
@@ -224,11 +240,17 @@ def fsl_slicetimeCorrector(input_file, costum_timings, slice_order, TR):
     return output_file
 
 
-def filterFSL(input_file,highpass,tempMean):
+def filterFSL(input_file,highpass,tempMean, *, baseline=None):
     outputSFRGR = os.path.join(os.path.dirname(input_file), os.path.basename(input_file).split('SRGR')[0])+'SFRGR.nii.gz'
+    if baseline is not None:
+        outputSFRGR = baseline
     myHP = fsl.TemporalFilter(in_file = input_file,highpass_sigma=highpass, args='-add '+tempMean,out_file=outputSFRGR)
     print(myHP.cmdline)
     myHP.run()
+    return threshold_output(outputSFRGR) if baseline is None else outputSFRGR
+
+
+def threshold_output(outputSFRGR):
     input_file = outputSFRGR
     output_file = os.path.join(os.path.dirname(input_file),  os.path.basename(input_file).split('.')[0])+'_thres_mask.nii.gz'
     #input_file = getMean(input_file,'HPmean')
@@ -243,11 +265,21 @@ def filterFSL(input_file,highpass,tempMean):
 def startRegression(input_File, FWHM=3.0, cutOff_sec=100.0, TR=1.0, stc=False,
                     slice_order=None, costum_timings=None,
                     bet_method="bet", frac=0.35, radius=45,
-                    gradient=0.1, center=None, use_physio=True):
+                    gradient=0.1, center=None, use_physio=True,
+                    nuisance=False, temporal_mode="historical"):
     # generate folder regr images
     
     origin_Path = os.path.dirname(os.path.dirname(input_File))
     regr_Path = os.path.join(origin_Path, 'regr')
+
+    if nuisance and (use_physio or temporal_mode == "historical"):
+        raise ValueError("Nuisance requires matched filtering without recorded regression")
+    stem = Path(input_File).name.removesuffix("_mcf.nii.gz")
+    temporal = None
+    if temporal_mode != "historical":
+        temporal = matched.TemporalFilter(
+            temporal_mode, TR, nii.load(input_File).shape[3] - DISCARD, cutOff_sec
+        )
 
     if os.path.exists(regr_Path):
         shutil.rmtree(regr_Path)
@@ -266,7 +298,7 @@ def startRegression(input_File, FWHM=3.0, cutOff_sec=100.0, TR=1.0, stc=False,
     txtregr_Path = os.path.join(origin_Path, 'txtRegrPython')
 
     # slive wise regression with physio data
-    regr_FileReal = fsl_RegrSliceWise(input_File5Sub, txtregr_Path, regr_Path, use_physio)
+    regr_FileReal = fsl_RegrSliceWise(input_File5Sub, txtregr_Path, regr_Path, use_physio, temporal)
 
     # get mean
     meanRegr_File = getMean(regr_FileReal,'mean2')
@@ -322,13 +354,33 @@ def startRegression(input_File, FWHM=3.0, cutOff_sec=100.0, TR=1.0, stc=False,
     # multiply image with inscalefactor
     intnormSrgr_file = mathOperation(smmothSRegr_file,inscalefactor)
 
-    # mean of scaled Dataset
-    tempMean  =  getMean(intnormSrgr_file,'tempMean')
-
-    # filter image cut-off frequency 0.01 Hz
-    highpass = (cutOff_sec / (2.0 * TR))
-    #highpass = 17.6056338028
-    filtered_image = filterFSL(intnormSrgr_file,highpass,tempMean)
+    if temporal is None:
+        tempMean = getMean(intnormSrgr_file, 'tempMean')
+        filtered_image = filterFSL(intnormSrgr_file, cutOff_sec / (2 * TR), tempMean)
+        info = dict(temporal_filter="historical", highpass_seconds=cutOff_sec,
+                    tr_seconds=TR, matrix_trim_each=0)
+    else:
+        filtered_image = srgr_file.removesuffix("SRGR.nii.gz") + "SFRGR.nii.gz"
+        if use_physio:
+            # The FSL slice fit already received matched filtered data and design.
+            img = nii.load(intnormSrgr_file)
+            matched.save_image(img, img.get_fdata(dtype=np.float32), filtered_image, TR)
+        else:
+            baseline = filterFSL(
+                intnormSrgr_file, temporal.sigma, getMean(intnormSrgr_file, "tempMean"),
+                baseline=filtered_image.removesuffix("_SFRGR.nii.gz") + "_highpass.nii.gz",
+            )
+            matched.finish_bold(
+                baseline, filtered_image, temporal, func=origin_Path,
+                tissue=thresRegr_file if nuisance else None, stem=stem,
+            )
+        threshold_output(filtered_image)
+        info = temporal.metadata()
+    info["regression"] = "physio" if use_physio else ("nuisance" if nuisance else "none")
+    marker = Path(txtregr_Path) / "physio_model.json"
+    if use_physio:
+        info["physio_model"] = json.loads(marker.read_text())["model"] if marker.exists() else "legacy"
+    (Path(regr_Path) / "processing.json").write_text(json.dumps(info, indent=2) + "\n")
 
     print('Regression completed!')
     return regr_FileReal, srgr_file ,filtered_image

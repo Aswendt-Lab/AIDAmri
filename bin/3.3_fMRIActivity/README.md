@@ -1,40 +1,130 @@
-# Recorded physiological regression for mouse rs-fMRI
+# Mouse rs-fMRI regression and temporal filtering
 
-**Resp5 (`respiration`) is the default when AIDAmri finds a matching I32 recording.**
-It pairs each retained BOLD frame with motion estimates from the same volume.
-It removes respiratory and in-plane motion effects without fitting cardiac terms.
-
-For a historical replication, select `legacy` explicitly. For a comparison that
-changes only motion timing, use `aligned`. Use `full` to include cardiac subtraction.
-Use one model consistently throughout a study and retain the processing log.
+**Automatic selection is the default.** Each scan uses Resp5 when a unique
+matching I32 recording is available. Otherwise the activity stage fits
+Allen-based nuisance regression directly. Both pathways use a matched
+100 s high-pass by default. A resting-state low-pass is opt-in.
 
 ## Running the pipeline
 
-Run from the repository root in an AIDAmri environment with FSL. Set
-`PROJECT` to the prepared project root and `EPI` to an individual EPI image
-with registration outputs in its functional directory. Each command below
-is an alternative. Processing regenerates derivatives, so use separate
-working copies when comparing models.
+Run from the repository root with FSL and the AIDAmri Python dependencies.
+Use separate working copies for comparisons because processing regenerates
+derivatives. Set `PROJECT` to a prepared project and `EPI` to a registered
+scan's original functional NIfTI.
 
 ```sh
-# Default batch processing
+# Automatic selection per scan
 python bin/batchProc.py -i "$PROJECT" -t func
 
-# Reproduce the historical batch model
-python bin/batchProc.py -i "$PROJECT" -t func --func-physio-model legacy
+# Use the same nuisance model across the cohort, even with recordings
+python bin/batchProc.py -i "$PROJECT" -t func --func-regression nuisance
 
-# Run the functional processing stage on one registered scan
-python bin/3.3_fMRIActivity/process_fMRI.py -i "$EPI" --physio-model aligned
+# Use only recorded physiology, with a matched upper cutoff of 0.20 Hz
+python bin/batchProc.py -i "$PROJECT" -t func --func-regression physio \
+  --func-temporal-filter bp200
+
+# Single scan, optional matched 0.10 Hz upper cutoff
+python bin/3.3_fMRIActivity/process_fMRI.py -i "$EPI" \
+  --regression nuisance --temporal-filter bp100
+
+# Reproduce the original motion offset and post-fit high-pass
+python bin/batchProc.py -i "$PROJECT" -t func --func-regression physio \
+  --func-physio-model legacy --func-temporal-filter historical
 ```
 
-Both flags accept the same four names. The recording lookup uses the
-subject, session and JSON `ScanID` under the project's `Physio` directory.
-With no match, the workflow continues without recorded regression and ignores
-leftover designs from earlier runs. Ambiguous matches stop processing. A
-matched recording needs usable slice triggers and one six-parameter MCFLIRT
-file per slice with a row for every acquired volume.
+| `--regression` / `--func-regression` | Behavior |
+|---|---|
+| `auto` | Use recorded physiology if matched, otherwise nuisance |
+| `physio` | Require an I32 match and fail if missing |
+| `nuisance` | Skip I32 lookup and fit Allen tissue and motion signals |
+| `none` | Skip both fits and keep the selected temporal filter |
 
-## What changed
+The recording lookup uses subject, session and JSON `ScanID` under the
+project's `Physio` directory. Missing metadata can trigger the automatic
+fallback. Ambiguous matches, invalid matched waveforms and unusable tissue
+masks stop processing. Inspect `regr/processing.json` for every scan before
+pooling an automatic cohort. Choose an explicit mode for a uniform analysis.
+
+## Filtering order
+
+The matched paths apply the same temporal operation to BOLD and every
+design column before fitting. Subtracting a differently filtered regressor
+can add power back into the suppressed band
+([Hallquist, Hwang and Luna, 2013](https://pubmed.ncbi.nlm.nih.gov/23747457/)).
+
+| `--temporal-filter` / `--func-temporal-filter` | Operation |
+|---|---|
+| `highpass` | FSL-style Gaussian local linear detrending, nominal 100 s cutoff, no low-pass |
+| `bp100` | Same high-pass followed by 0.10 Hz low-pass |
+| `bp200` | Same high-pass followed by 0.20 Hz low-pass |
+| `historical` | Original FSL high-pass after physiology and smoothing, also available with `none` |
+
+The high-pass uses sigma = cutoff seconds / (2 × TR) in volumes. For the
+optional low-pass, a fourth-order Butterworth filter runs forward and backward
+with 15 frames of odd padding. The nominal frequencies describe a gradual
+response. The high-pass and low-pass together implement the tested bandpass.
+There is no second regression or filtering pass after the matched fit.
+
+- **Recorded physiology.** Discard five frames, align the slice designs,
+  filter each slice and all its design columns, then run FSL `fsl_regfilt`
+  before masking, SUSAN smoothing and intensity normalization. Local linear
+  detrending removes the linear drift basis. The matched fit omits this null
+  column and remaps removal indices in `regr/matched_design/columns.json`.
+  The original tables stay in `txtRegrPython`. For the earlier Resp5 results,
+  choose `--regression physio --physio-model respiration --temporal-filter historical`.
+- **Allen nuisance.** Use the registered split parental and detailed Allen
+  annotations, BET mask and pre-smoothing RGRthres tissue time series. Filter
+  WM and ventricular CSF before standardization and pooled PCA. Filter the
+  slice-wise Rz, Tx and Ty traces after discarding the five corresponding
+  motion rows. Fit one tissue component and those three motion columns to
+  the filtered, normalized SUSAN image and subtract 75% of the joint fit.
+  This is `joint1-hp-75` with the default high-pass. The standalone
+  `joint1-bp-75` applies a separate motion bandpass and remains available
+  for earlier experiments. Its final low-pass option is a separate analysis.
+  Use `--regression none` with the default high-pass for a standalone input.
+
+The final `*_SFRGR.nii.gz` feeds both standard and split connectivity matrices.
+The nuisance path saves the masks, `nuisance_regressors.tsv` and
+`regression_qc.json` in `regr`. Do not apply a second nuisance fit to this output.
+
+## Timing, boundaries and interpretation
+
+Use a verified TR in seconds (`--tr` or `--func-tr`). Without an override the
+pipeline reads JSON RepetitionTime and can fall back to 1.42 s. Check the log.
+The upper cutoff must be strictly below Nyquist, requiring TR below 2.5 s
+for `bp200` and below 5 s for `bp100`. The filtered NIfTI retains all frames
+after the initial five. Bandpass time series and matrices omit approximately
+30 s at each end (21 frames per end at TR 1.42 s). High-pass-only matrices
+retain all frames. For bandwidth comparisons use the same trimming on both
+arms. Short scans lose substantial data and padding cannot guarantee that
+all edge artifacts disappear. Avoid resting-state bandpasses for block or
+event-related task analyses unless the design and frequencies justify them.
+
+### Matched nuisance replay
+
+The table uses identical 21-frame trimming across all rows for comparability.
+It covers 64 acquisitions from 59 mice, averaged within mouse first. The
+fixed one-component model used 75% subtraction for all scans.
+
+| Matched filter | Bilateral S1 | Left S1–right ACA | Difference |
+|---|---:|---:|---:|
+| High-pass | 0.3646 | 0.1263 | 0.2383 |
+| High-pass + 0.10 Hz | 0.4079 | 0.1996 | 0.2083 |
+| High-pass + 0.20 Hz | 0.3894 | 0.1453 | 0.2441 |
+
+With all frames the corresponding differences were 0.2213, 0.1997 and
+0.2215. The small apparent advantage at 0.20 Hz depends on trimming.
+These exploratory results use cached Linux SUSAN images. They do not
+validate the new recorded-physiology fit. See the
+[mouse optimization report](../helper_tools/regression_auto/Mouse_Nuisance_Optimization.md)
+for additional models and limitations.
+
+## Recorded physiology models
+
+Select the design with `--physio-model` or `--func-physio-model`. A matched
+recording needs usable slice triggers and one six-parameter MCFLIRT file per
+slice with a row for every acquired volume. The table below describes the
+original design indices before any matched filtering.
 
 For an acquisition of N volumes, AIDAmri discards the first five BOLD volumes
 and the corresponding trigger groups. Historically, the motion table was
@@ -75,7 +165,10 @@ when running FSL. Unmarked historical 13-column tables use the legacy removal
 list. To switch models, regenerate the tables through the processing stage.
 Do not relabel an existing design.
 
-## Example results with matched smoothing
+## Recorded results with matched smoothing and historical filtering
+
+These estimates used regression before temporal filtering. The matched
+pre-fit physiology workflow requires separate cohort validation.
 
 The comparison used 64 acquisitions from 59 mice, TR 1.42 s, Linux FSL
 6.0.7.24, matched 2D SUSAN smoothing, a 100 s high-pass and no slice timing

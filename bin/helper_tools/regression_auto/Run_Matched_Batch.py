@@ -81,7 +81,8 @@ def batch(bin_dir, root, arm, kind, cores):
         str(cores),
     ]
     if kind == "func":
-        cmd.extend(["--func-physio-model", "legacy"])
+        cmd.extend(["--func-physio-model", "legacy", "--func-temporal-filter", "historical",
+                    "--func-regression", "physio" if arm == "with_physio" else "none"])
     print(time.ctime(), root, arm, kind, flush=True)
     with (root / (arm + "_" + kind + ".log")).open("w") as f:
         print(cmd, file=f, flush=True)

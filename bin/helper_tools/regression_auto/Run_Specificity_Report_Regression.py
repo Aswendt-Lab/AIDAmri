@@ -173,7 +173,7 @@ def discover_pair(func, row, nuisance_root=None):
     paths = {}
     for key, folder, pattern in (
         ("before", func / "regr", "*_SFRGR.nii.gz"),
-        ("after", corrected, "*_SFRGR_nuisance-regressed_bold.nii.gz"),
+        ("after", corrected, "*_SFRGR_nuisance-regressed*_bold.nii.gz"),
         ("atlas", func, "*Bet_AnnoSplit_parental.nii.gz"),
     ):
         matches = sorted(
@@ -186,7 +186,10 @@ def discover_pair(func, row, nuisance_root=None):
             raise ValueError(f"Expected one {pattern}, found {len(matches)}")
         paths[key] = matches[0]
     stem = paths["before"].name.removesuffix(".nii.gz")
-    if paths["after"].name != stem + "_nuisance-regressed_bold.nii.gz":
+    if paths["after"].name not in (
+        stem + "_nuisance-regressed_bold.nii.gz",
+        stem + "_nuisance-regressed_lp200mHz_bold.nii.gz",
+    ):
         raise ValueError("Mismatched SFRGR filenames")
     if not stem.startswith(row["subject"] + "_") or not paths["atlas"].name.startswith(
         stem.split("_mcf")[0]
@@ -213,8 +216,9 @@ def native_pair(
         if record is None:
             paths = discover_pair(func, row, nuisance_root)
             if alternative_root:
-                folder = alternative_root / row["subject"] / row["session"] / "func"
-                paths["alternative"] = folder / paths["after"].name
+                paths["alternative"] = discover_pair(
+                    func, row.copy(), alternative_root
+                )["after"]
                 row["alternative_file"] = str(paths["alternative"])
         else:
             paths = {
@@ -1035,6 +1039,17 @@ def write_native_report(
     methods = (
         f"<p>{html.escape(note.read_text())}</p>" if note and note.is_file() else ""
     )
+    for field, arm in (("after_file", "primary"), ("alternative_file", "alternative")):
+        files = [str(row[field]) for row in valid if row.get(field)]
+        count = sum(name.endswith("_lp200mHz_bold.nii.gz") for name in files)
+        if count:
+            methods += (
+                f"<p><strong>0.20 Hz post-regression low-pass</strong> "
+                f"({arm} arm, {count}/{len(files)} tagged scans). With standard SFRGR "
+                "inputs, changes from baseline include both regression and filtering.</p>"
+            )
+            if count != len(files):
+                methods += "<p>Mixed filter tags. Review scans before pooling.</p>"
     document = f"""<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{html.escape(settings.title)} | S1 specificity</title>
 <style>body{{font:16px/1.5 system-ui;color:#192f45;margin:3vw auto;width:94%;max-width:1250px}}

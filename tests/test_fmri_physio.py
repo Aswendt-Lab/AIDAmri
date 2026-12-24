@@ -153,6 +153,35 @@ class PhysiologyTests(unittest.TestCase):
                         call.kwargs["design_file"].endswith(f"slice_{z:04d}.txt")
                     )
 
+    def test_matched_fsl_indices_after_linear_drift_removal(self):
+        self.addCleanup(os.chdir, Path.cwd())
+        temp = self.root / "temp"
+        temp.mkdir()
+        src = self.root / "epi.nii.gz"
+        for model, expected in (
+            ("respiration", [1, 2, 3, 4, 5, 6, 7]),
+            ("legacy", [1, 2, 7, 9, 11, 12]),
+            ("full", [1, 2, 3, 4, 7, 8, 9, 11, 12]),
+        ):
+            self.design(physio_model=model)
+            out = self.root / model
+            out.mkdir()
+            src.touch()
+            for z in range(3):
+                (temp / f"epi{z:04d}.nii.gz").touch()
+            with (
+                patch.object(regress, "fsl") as fsl,
+                patch.object(regress, "nii") as nii,
+                patch.object(regress, "scaleBy10", side_effect=lambda path, inv: path),
+                patch.object(regress.matched, "prepare_recorded_slice",
+                             side_effect=lambda slc, table, folder, filt: (slc, table)),
+            ):
+                nii.load.return_value.shape = (4, 4, 3, 5)
+                regress.fsl_RegrSliceWise(str(src), str(self.output), str(out), temporal=object())
+                self.assertEqual(len(fsl.FilterRegressor.call_args_list), 3)
+                for call in fsl.FilterRegressor.call_args_list:
+                    self.assertEqual(call.kwargs["filter_columns"], expected)
+
     def test_no_recording_ignores_old_tables(self):
         self.design(physio_model="legacy")
         src = self.root / "test.nii.gz"

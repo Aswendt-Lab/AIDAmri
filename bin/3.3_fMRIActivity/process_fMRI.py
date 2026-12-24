@@ -25,7 +25,10 @@ from pathlib import Path
 #makes sure to import bet.py
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir)))
 from common.bet import applyBET, skip_bet_function
-from common.fmri_physio import DEFAULT_MODEL, MODEL_HELP, MODELS
+from common.fmri_physio import (
+    DEFAULT_MODEL, MODEL_HELP, MODELS, REGRESSION_MODES, REGRESSION_HELP,
+    TEMPORAL_MODES, TEMPORAL_HELP, matrix_edge_frames,
+)
 from common.artifact_manifest import start_output_tracking
 from common.script_logging import setup_script_logging
 from common.fmri_metadata import DEFAULT_TR_SECONDS, positive_tr, read_fmri_metadata, resolve_tr
@@ -169,18 +172,16 @@ def copyRawPhysioData(file_name,i32_Path,metadata=None):
         print("Warning: No ScanID in metadata for '%s'; skipping physio lookup." % (file_name,))
         return []
 
-    sub_name = (Path(file_name).name.split("_")[0]).split("-")[1]
-    studyName = (Path(os.path.dirname(os.path.dirname(file_name))).name).split("-")[1]
-    physioPath = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(file_name)))),'Physio')
-    scanid = None
-
-    relatedPhysioData = []
-    scanid = str(content["ScanID"]) + ".I32"
-
-    if not os.path.exists(physioPath):
-        print("Error: '%s' is not an existing Physio directory." % (physioPath,))
+    image = Path(file_name).absolute()
+    physioPath = image.parent.parent.parent.parent / "Physio"
+    if not physioPath.is_dir():
+        print(f"No Physio directory at '{physioPath}'.")
         return []
 
+    sub_name = image.name.split("_")[0].removeprefix("sub-")
+    studyName = image.parents[1].name.removeprefix("ses-")
+    relatedPhysioData = []
+    scanid = str(content["ScanID"]) + ".I32"
     conditions = [sub_name , studyName]
     for file in glob.iglob(os.path.join(physioPath, "**", "*" + scanid), recursive=True):
         filename = os.path.basename(file)
@@ -190,7 +191,7 @@ def copyRawPhysioData(file_name,i32_Path,metadata=None):
     if len(relatedPhysioData)>1:
         sys.exit("Warning: '%s' has no unique physio data for scan %s." % (physioPath, scanid,))
     if len(relatedPhysioData) == 0:
-        print("Error: '%s' has no related physio data for scan %s." % (physioPath, scanid,))
+        print("Warning: '%s' has no related physio data for scan %s." % (physioPath, scanid,))
         return []
 
     physioFile_name = relatedPhysioData[0]
@@ -219,6 +220,7 @@ def startProcess(
     center=None,
     metadata=None,
     physio_model=DEFAULT_MODEL,
+    lookup_physio=True,
 ):
     # generate folder for images
     origin_Path = os.path.dirname(Rawfile_name)
@@ -243,9 +245,10 @@ def startProcess(
 
     # generate folder for physio data
     i32_Path = os.path.join(origin_Path, 'rawMonData')
-    if  os.path.exists(i32_Path):
-        shutil.rmtree(i32_Path)
-    os.mkdir(i32_Path)
+    if lookup_physio:
+        if os.path.exists(i32_Path):
+            shutil.rmtree(i32_Path)
+        os.mkdir(i32_Path)
 
     # copy raw EPI without changing voxel array orientation
     file_name = copyEPIToProcessingFolder(Rawfile_name,proc_Path)
@@ -276,6 +279,9 @@ def startProcess(
     # apply mean on motion corrected data
     getEPIMean(mcfFile_name, proc_Path)
 
+    if not lookup_physio:
+        return mcfFile_name
+
     # copy physio data to rawMonData-Folder
     relatedPhysioFolder = copyRawPhysioData(Rawfile_name,i32_Path,metadata=metadata)
 
@@ -304,7 +310,7 @@ def main(argv=None):
     parser.add_argument('-t', '--TR', '--tr', dest='tr', type=positive_tr, default=None,
                         help=f'TR in seconds; priority: --tr > JSON RepetitionTime > '
                              f'fallback {DEFAULT_TR_SECONDS} s')
-    parser.add_argument('-c', '--cutOff-sec', default=cutOff_sec, help='High-pass filter cutoff sec')
+    parser.add_argument('-c', '--cutOff-sec', type=positive_tr, default=cutOff_sec, help='High-pass filter cutoff sec')
     parser.add_argument('-f', '--FWHM', default=FWHM, help='Full width at half maximum')
     parser.add_argument('-stc', '--slicetimecorrection', action='store_true', help='perform slice time correction')
     parser.add_argument('--bet', choices=["skip", "bet", "bet4animal"], type=str.lower, default="bet",
@@ -314,6 +320,8 @@ def main(argv=None):
     parser.add_argument('--bet-gradient', type=float, default=0.1, help='BET horizontal gradient')
     parser.add_argument('-ctr', '--center', nargs=3, type=float, default=None, help='BET center as x y z')
 
+    parser.add_argument("--regression", choices=REGRESSION_MODES, default="auto", help=REGRESSION_HELP)
+    parser.add_argument("--temporal-filter", choices=TEMPORAL_MODES, default="highpass", help=TEMPORAL_HELP)
     parser.add_argument("--physio-model", choices=MODELS, default=DEFAULT_MODEL, help=MODEL_HELP)
     args = parser.parse_args(argv)
 
@@ -323,9 +331,7 @@ def main(argv=None):
     labelNames = os.path.join(REPO_ROOT, 'lib', 'annoVolume.nii.txt')
     labels2000 = os.path.join(REPO_ROOT, 'lib', 'annotation_50CHANGEDanno_label_IDs+2000.txt')
     labelNames2000 = os.path.join(REPO_ROOT, 'lib', 'annoVolume+2000_rsfMRI.nii.txt')
-    input_file = None
-    if args.input is not None and args.input is not None:
-        input_file = args.input
+    input_file = os.path.abspath(args.input)
     if not os.path.exists(input_file):
         sys.exit(f"Error: input file does not exist: {input_file}")
     start_output_tracking(os.path.dirname(input_file), "func", "processing")
@@ -333,6 +339,22 @@ def main(argv=None):
 
     metadata = read_fmri_metadata(input_file)
     TR = resolve_tr(metadata, args.tr)
+    cutOff_sec = args.cutOff_sec
+    if "VolumeTiming" in metadata and args.temporal_filter != "historical":
+        timing = np.asarray(metadata["VolumeTiming"], dtype=float)
+        if timing.ndim != 1 or len(timing) < 2 or not np.allclose(
+            np.diff(timing), TR, rtol=1e-4, atol=1e-4
+        ):
+            parser.error("Matched filtering requires uniform VolumeTiming consistent with TR")
+    if args.temporal_filter.startswith("bp"):
+        if cutOff_sec != 100:
+            parser.error("The bandpass has a fixed 0.01 Hz lower cutoff")
+        high = 0.10 if args.temporal_filter == "bp100" else 0.20
+        if high >= 0.5 / TR:
+            parser.error("Bandpass cutoff must be below Nyquist")
+        print("Resting-state bandpass selected. Check task timing before using for task fMRI.")
+    if args.temporal_filter == "historical" and args.regression == "nuisance":
+        parser.error("Historical filtering cannot be used with Allen nuisance regression")
     if stc:
         missing = [key for key in ('ObjOrderList', 'costum_timings') if key not in metadata]
         if missing:
@@ -347,73 +369,50 @@ def main(argv=None):
         center=args.center,
         metadata=metadata,
         physio_model=args.physio_model,
+        lookup_physio=args.regression in ("auto", "physio"),
     )
-    # startProcess recreates rawMonData for this scan. Ignore leftover designs
-    # when rerunning a previously recorded scan without a matching waveform.
-    use_physio = any((Path(input_file).parent / "rawMonData").glob("*.I32"))
+    # Only lookup modes recreate rawMonData. Bypass modes ignore stale files.
+    recorded = args.regression in ("auto", "physio") and any(
+        (Path(input_file).parent / "rawMonData").glob("*.I32")
+    )
+    if args.regression == "physio" and not recorded:
+        sys.exit("Recorded physiology required but no matched I32 file was found")
+    use_physio = recorded
+    nuisance = args.regression == "nuisance" or (args.regression == "auto" and not recorded)
+    if nuisance and args.temporal_filter == "historical":
+        sys.exit("Historical filtering needs a recording or explicit --regression none")
+    selected = args.physio_model if use_physio else ("Allen nuisance" if nuisance else "none")
+    print(f"Regression selected: {selected}. Temporal filter: {args.temporal_filter}")
 
-    
-    # if stc is activated find parameters
-    if stc: 
-        print("Starting Regression with slice time correction:")
-        slice_order = metadata["ObjOrderList"]
-        costum_timings = metadata["costum_timings"]
-
-        # create costum timings txt file
-        costum_timings_path = os.path.join(Path(input_file).parent, "tcostum.txt")
-        create_txt_file(costum_timings_path, costum_timings)
-        
-        # create slice order txt file
-        slice_order_path = os.path.join(Path(input_file).parent, "slice_order.txt")
-        create_txt_file(slice_order_path, slice_order)
-        
-        rgr_file, srgr_file, sfrgr_file = regress.startRegression(
-            mcfFile_name,
-            FWHM,
-            cutOff_sec,
-            TR,
-            stc,
-            slice_order_path,
-            costum_timings_path,
-            bet_method=args.bet,
-            frac=args.bet_frac,
-            radius=args.bet_radius,
-            gradient=args.bet_gradient,
-            center=args.center,
-            use_physio=use_physio,
+    timings = {}
+    if stc:
+        for key, filename, field in (
+            ("costum_timings", "tcostum.txt", "costum_timings"),
+            ("slice_order", "slice_order.txt", "ObjOrderList"),
+        ):
+            timings[key] = os.path.join(Path(input_file).parent, filename)
+            create_txt_file(timings[key], metadata[field])
+    try:
+        _, _, sfrgr_file = regress.startRegression(
+            mcfFile_name, FWHM, cutOff_sec, TR, stc,
+            bet_method=args.bet, frac=args.bet_frac, radius=args.bet_radius,
+            gradient=args.bet_gradient, center=args.center, use_physio=use_physio,
+            nuisance=nuisance, temporal_mode=args.temporal_filter, **timings,
         )
+    finally:
+        for path in timings.values():
+            delete_txt_file(path)
+    print(f"sfrgr_file {sfrgr_file}")
 
-        # delete temp txt files
-        delete_txt_file(costum_timings_path)
-        delete_txt_file(slice_order_path)
-
-    else:
-        print("Starting Regression without slice time correction:")
-        rgr_file, srgr_file, sfrgr_file = regress.startRegression(
-            mcfFile_name,
-            FWHM,
-            cutOff_sec,
-            TR,
-            stc,
-            bet_method=args.bet,
-            frac=args.bet_frac,
-            radius=args.bet_radius,
-            gradient=args.bet_gradient,
-            center=args.center,
-            use_physio=use_physio,
-        )
-        print(f"sfrgr_file {sfrgr_file}")
-
-    
-
+    trim = matrix_edge_frames(args.temporal_filter, TR)
     atlasPath = os.path.dirname(input_file)
     roisPath = copyAtlasOfData(atlasPath,'Anno_parental',labels)
 
-    fslMeantsFile = fsl_mean_ts.start_fsl_mean_ts(sfrgr_file, roisPath, labelNames, 'MasksTCs.')
+    fslMeantsFile = fsl_mean_ts.start_fsl_mean_ts(sfrgr_file, roisPath, labelNames, 'MasksTCs.', trim_each=trim)
 
     roisPath = copyAtlasOfData(atlasPath, 'AnnoSplit_parental', labels2000)
 
-    fslMeantsFile = fsl_mean_ts.start_fsl_mean_ts(sfrgr_file, roisPath, labelNames2000, 'MasksTCsSplit.')
+    fslMeantsFile = fsl_mean_ts.start_fsl_mean_ts(sfrgr_file, roisPath, labelNames2000, 'MasksTCsSplit.', trim_each=trim)
 
 
 if __name__ == "__main__":

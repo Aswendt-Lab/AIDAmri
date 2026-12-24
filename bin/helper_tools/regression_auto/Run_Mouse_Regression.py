@@ -20,6 +20,8 @@ VENTRICULAR_LABELS = (81, 129, 145, 2081, 2129, 2145)
 SEED_LABELS = {"S1_L": 329, "S1_R": 2329, "ACA_R": 2031}
 MOTION_COLUMNS = (2, 3, 4)  # MCFLIRT Rz, Tx, Ty
 PASSBAND_HZ = (0.01, 0.20)  # Motion regressors only.
+BOLD_LOWPASS_HZ = 0.20
+LOWPASS_PADLEN = 15
 DISCARDED_VOLUMES = 5
 DEFAULT_PRESET = "joint1-bp-75"
 DEFAULT_TISSUE_SOURCE_MODE = "rgrthres"
@@ -253,6 +255,15 @@ def select_tissues(mask, labels, detail):
     return wm, csf
 
 
+def lowpass_bold(values, sos):
+    """Filter along the last axis and restore each voxel's temporal mean."""
+    if not np.isfinite(values).all():
+        raise ValueError("Whole-volume BOLD low-pass requires finite time series")
+    mean = values.mean(axis=-1, keepdims=True, dtype=np.float64)
+    result = sosfiltfilt(sos, values - mean, axis=-1, padtype="odd", padlen=LOWPASS_PADLEN)
+    return result - result.mean(axis=-1, keepdims=True) + mean
+
+
 def run_scan(
     func,
     output,
@@ -263,6 +274,7 @@ def run_scan(
     separate_tissues=False,
     *,
     preset=None,
+    bold_lowpass_hz=None,
 ):
     settings = resolve_settings(
         preset, separate_tissues, n_components, subtraction_fraction
@@ -277,6 +289,16 @@ def run_scan(
         effective_preset = next(
             (key for key, value in PRESETS.items() if value == settings), "custom"
         )
+    marker = func / "regr" / "processing.json"
+    if marker.is_file():
+        previous = json.loads(marker.read_text())
+        if previous.get("regression") != "none" or previous.get("temporal_filter") not in (
+            "historical", "highpass"
+        ) or not np.isclose(previous.get("highpass_seconds", 100), 100):
+            raise ValueError(
+                "Standalone regression needs an unregressed 100 s high-pass baseline. "
+                "Run process_fMRI.py --regression none --temporal-filter highpass."
+            )
     source, mask_file, atlas_file, motion_dir, sidecar = get_inputs(func)
     tissue_file = tissue_input(source, tissue_source_mode)
     detail_file = one_file(func, "*Bet_AnnoSplit.nii.gz")
@@ -292,6 +314,11 @@ def run_scan(
         raise ValueError(
             f"Invalid TR or passband exceeds Nyquist at TR={tr:g} s: {source}"
         )
+    if bold_lowpass_hz is not None:
+        if bold_lowpass_hz != BOLD_LOWPASS_HZ:
+            raise ValueError("Only a 0.20 Hz BOLD low-pass is supported")
+        if bold_lowpass_hz >= 0.5 / tr:
+            raise ValueError("BOLD low-pass cutoff must be below Nyquist")
     edge = round(30 / tr)
     if image.shape[3] <= 2 * edge + 5:
         raise ValueError(f"Too few frames after trimming filter edges: {source}")
@@ -388,6 +415,18 @@ def run_scan(
             before_sum[seed_index] += filtered[:, selected].sum(axis=1)
             after_sum[seed_index] += residual[:, selected].sum(axis=1)
 
+    if bold_lowpass_hz is not None:
+        # Atlas means include voxels outside the regression mask. Filter the
+        # whole output, one slice at a time to bound temporary memory.
+        sos = butter(4, bold_lowpass_hz, btype="lowpass", fs=1 / tr, output="sos")
+        for index in range(corrected.shape[2]):
+            slab = corrected[:, :, index, :]
+            slab[:] = lowpass_bold(slab, sos)
+        for index, label in enumerate(SEED_LABELS.values()):
+            after_sum[index] = corrected[mask & (labels == label)].sum(
+                axis=0, dtype=np.float64
+            )
+
     # Omit filter edges from the descriptive connectivity metrics.
     for index, name in enumerate(SEED_LABELS):
         if seed_counts[index]:
@@ -423,6 +462,17 @@ def run_scan(
         "denoised_correlations": pair_correlations(after_seeds),
     }
 
+    tag = ""
+    if bold_lowpass_hz is not None:
+        tag = "_lp200mHz"
+        qc.update(
+            bold_temporal_filter="upstream_sfrgr_then_post_regression_lowpass",
+            bold_lowpass_hz=bold_lowpass_hz,
+            bold_lowpass_method="whole-volume Butterworth order 4, forward-backward, mean restored",
+            bold_lowpass_padding={"type": "odd", "frames": LOWPASS_PADLEN},
+            variance_removed_stage="before_lowpass",
+        )
+
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
         prefix=".regression-", dir=output.parent
@@ -440,7 +490,7 @@ def run_scan(
         denoised.set_sform(*image.get_sform(coded=True))
         denoised.set_qform(*image.get_qform(coded=True))
         stem = source.name.removesuffix(".nii.gz").removesuffix("_BET")
-        nib.save(denoised, stage / f"{stem}_nuisance-regressed_bold.nii.gz")
+        nib.save(denoised, stage / f"{stem}_nuisance-regressed{tag}_bold.nii.gz")
         columns = [f"aCompCor_{i + 1}" for i in range(n_components)]
         if separate_tissues:
             columns = ["WM_PC1", "CSF_PC1"]
@@ -474,6 +524,12 @@ def main():
         "--subject",
         action="append",
         help="Process a subject ID, e.g. sub-demo1; repeatable",
+    )
+    parser.add_argument(
+        "--bold-lowpass-hz",
+        type=float,
+        choices=(BOLD_LOWPASS_HZ,),
+        help="Apply a final 0.20 Hz zero-phase BOLD low-pass after regression (default off)",
     )
     model = parser.add_mutually_exclusive_group()
     model.add_argument(
@@ -551,6 +607,7 @@ def main():
                 args.tissue_source,
                 args.separate_tissues,
                 preset=args.preset,
+                bold_lowpass_hz=args.bold_lowpass_hz,
             )
         except (
             OSError,
